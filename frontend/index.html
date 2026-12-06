@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0d10">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Beast Wars Viewer: browse, orbit and zoom 3D models and images from your archive.">
-  <meta name="app-build" content="pair-reel-v16">
+  <meta name="app-build" content="pair-reel-v17">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=pair-reel-v16">
+  <link rel="stylesheet" href="style.css?v=pair-reel-v17">
 
   <script type="importmap">
   {
@@ -158,6 +158,7 @@
               <p class="form-status" id="renewal-status" role="status" hidden></p>
               <button type="submit" class="btn btn-primary" id="renewal-submit">Request renewal</button>
             </form>
+            <button type="button" class="btn btn-ghost" id="guest-check-access">Check access status</button>
           </div>
         </div>
 
@@ -216,16 +217,18 @@
         <h3 id="issue-title">Issue code</h3>
         <form class="issue-form" id="issue-form">
           <label class="field">
-            <span>Valid for (days)</span>
+            <span>Access lasts (days)</span>
             <input type="number" id="issue-days" name="days" min="1" max="365" step="1" value="7" inputmode="numeric" required>
           </label>
           <button type="submit" class="btn btn-primary btn-sm" id="issue-btn">Create code</button>
+          <p class="auth-foot">The code is redeemable for this many days. The pass lasts the same number of days after redemption.</p>
         </form>
         <div class="issued" id="issued" hidden aria-live="polite">
           <p class="kicker">One-time code · shown once</p>
           <p class="issued-code" id="issued-code"></p>
-          <img class="issued-qr" id="issued-qr" alt="QR code for the guest access code" width="160" height="160">
+          <img class="issued-qr" id="issued-qr" alt="QR code that opens Beast Wars Viewer; share the one-time code separately" width="160" height="160">
           <p class="issued-meta" id="issued-meta"></p>
+          <p class="issued-meta">Scan the QR to open the viewer. The code is separate and can be used once.</p>
           <div class="row-actions">
             <button type="button" class="btn btn-ghost btn-sm" id="issued-copy-btn">Copy code</button>
             <button type="button" class="btn btn-ghost btn-sm" id="issued-dismiss-btn">Dismiss</button>
@@ -247,6 +250,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="app.js?v=pair-reel-v16"></script>
+  <script type="module" src="app.js?v=pair-reel-v17"></script>
 </body>
 </html>

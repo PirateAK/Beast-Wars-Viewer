@@ -51,6 +51,7 @@ const dom = {
   guestBarName: $('#guest-bar-name'),
   guestBarExpiry: $('#guest-bar-expiry'),
   guestSignOutBtn: $('#guest-sign-out-btn'),
+  guestCheckAccess: $('#guest-check-access'),
   renewalForm: $('#renewal-form'),
   renewalName: $('#renewal-name'),
   renewalNote: $('#renewal-note'),
@@ -90,6 +91,7 @@ const state = {
   role: null,        // 'owner' | 'guest' | null; UI routing only, the API decides access
   guest: null,       // { name, expiresAt, expired } for guest sessions
   guestBusy: false,
+  guestExpiryTimer: null,
   renewalBusy: false,
   manageBusy: false, // owner: one guest-admin request at a time
   guests: [],        // owner: codes, guests and renewal requests
@@ -777,6 +779,15 @@ async function loadAssets({ selectId = null } = {}) {
     const keep = state.assets.find((a) => keyOf(a.id) === keyOf(state.selectedId));
     select((wanted || keep || state.assets[0]).id, { force: !keep || !!wanted });
   } catch (err) {
+    if (err.status === 403 && state.role === 'guest') {
+      try {
+        const me = await api('/guest/me', { keepSession: true });
+        if (me.expired) {
+          enterGuest(me);
+          return;
+        }
+      } catch { /* show the original access error below */ }
+    }
     if (err.status === 401) return; // api() already switched to the sign-in view
     state.retry = () => loadAssets({ selectId });
     dom.strip.replaceChildren();
@@ -921,6 +932,8 @@ async function currentUser() {
 }
 
 function enterApp() {
+  clearTimeout(state.guestExpiryTimer);
+  state.guest = null;
   setRole('owner');
   setAuthView('signed-in');
   dom.authPassword.value = '';
@@ -930,6 +943,7 @@ function enterApp() {
 }
 
 function onSignedOut() {
+  clearTimeout(state.guestExpiryTimer);
   state.assets = [];
   state.selectedId = null;
   if (dom.dialog.open) dom.dialog.close();
@@ -1064,7 +1078,11 @@ async function restoreGuest() {
 
 function enterGuest(me) {
   setRole('guest');
-  state.guest = { name: me.name || '', expiresAt: me.expires_at, expired: !!me.expired };
+  clearTimeout(state.guestExpiryTimer);
+  state.guest = {
+    name: me.name || '', expiresAt: me.expires_at, expired: !!me.expired,
+    renewalPending: !!me.renewal_pending,
+  };
   setAuthView('signed-in');
   dom.guestCode.value = '';
   showGuestError('');
@@ -1074,6 +1092,19 @@ function enterGuest(me) {
     showExpired();
     return;
   }
+  const armExpiry = () => {
+    const remaining = new Date(state.guest?.expiresAt || 0).getTime() - Date.now();
+    if (!state.guest || remaining <= 0) {
+      if (state.guest) {
+        state.guest.expired = true;
+        renderGuestBar();
+        showExpired();
+      }
+      return;
+    }
+    state.guestExpiryTimer = setTimeout(armExpiry, Math.min(remaining, 2147483000));
+  };
+  armExpiry();
   loadAssets();
 }
 
@@ -1098,8 +1129,13 @@ function showExpired() {
   dom.count.textContent = '--';
   dom.renewalName.value = state.guest?.name || '';
   dom.renewalNote.value = '';
-  setTone(dom.renewalStatus, '');
-  dom.renewalSubmit.disabled = false;
+  if (state.guest?.renewalPending) {
+    setTone(dom.renewalStatus, 'A renewal request is already with the owner.', 'success');
+    dom.renewalSubmit.disabled = true;
+  } else {
+    setTone(dom.renewalStatus, '');
+    dom.renewalSubmit.disabled = false;
+  }
   showOverlay('expired');
 }
 
@@ -1136,12 +1172,25 @@ dom.renewalForm.addEventListener('submit', async (e) => {
   setTone(dom.renewalStatus, 'Sending request…');
   try {
     await api('/guest/renewal', { method: 'POST', body: { name, note }, keepSession: true });
+    state.guest.renewalPending = true;
     setTone(dom.renewalStatus, 'Request sent. The owner will review it.', 'success');
   } catch (err) {
     setTone(dom.renewalStatus, err.message || 'Request failed. Try again.', 'error');
     dom.renewalSubmit.disabled = false;
   } finally {
     state.renewalBusy = false;
+  }
+});
+
+dom.guestCheckAccess.addEventListener('click', async () => {
+  dom.guestCheckAccess.disabled = true;
+  try {
+    const me = await api('/guest/me', { keepSession: true });
+    enterGuest(me);
+  } catch (err) {
+    setTone(dom.renewalStatus, err.message || 'Could not refresh access status.', 'error');
+  } finally {
+    dom.guestCheckAccess.disabled = false;
   }
 });
 
@@ -1180,7 +1229,7 @@ function daysField(value = 7) {
 }
 
 function renewalRow(g) {
-  const name = g.guest_name || 'Guest';
+  const name = g.renewal_guest_name || g.guest_name || 'Guest';
   const li = el('li', 'row');
   const main = el('div', 'row-main');
   main.append(el('span', 'row-name', name), el('span', 'row-sub', g.renewal_note || 'No note attached'));
@@ -1204,9 +1253,10 @@ function guestRow(g) {
   const status = guestStatus(g);
   const name = g.guest_name || 'Unclaimed code';
   const when = formatStamp(g.expires_at);
+  const expiryLabel = status.key === 'unclaimed' ? 'Redeem by' : (status.key === 'active' ? 'Access until' : 'Until');
   const li = el('li', 'row');
   const main = el('div', 'row-main');
-  main.append(el('span', 'row-name', name), el('span', 'row-sub', when ? `Until ${when}` : 'No expiry'));
+  main.append(el('span', 'row-name', name), el('span', 'row-sub', when ? `${expiryLabel} ${when}` : 'No expiry'));
 
   const actions = el('div', 'row-actions');
   const chip = el('span', 'chip', status.label);
@@ -1258,7 +1308,7 @@ async function refreshGuests({ silent = false } = {}) {
 
 function showIssued(created, days) {
   dom.issuedCode.textContent = created.code;
-  dom.issuedMeta.textContent = `${days}-day pass · Expires ${formatStamp(created.expires_at) || 'see list'}`;
+  dom.issuedMeta.textContent = `${days}-day access · Code redeem by ${formatStamp(created.expires_at) || 'see list'}`;
   dom.issuedQr.hidden = false;
   dom.issuedQr.src = `${API}/owner/guests/${encodeURIComponent(created.id)}/qr`;
   dom.issuedCopyBtn.textContent = 'Copy code';

@@ -37,7 +37,7 @@ INLINE_TYPES = {"model/gltf-binary", "image/png", "image/jpeg", "image/webp"}
 MIME_BY_EXT = {".glb": "model/gltf-binary", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 FRONTEND = Path(__file__).parent / "frontend"
 GUEST_COOKIE = "viewer_guest"
-GUEST_SESSION_DAYS = 365
+GUEST_SESSION_DAYS = 730  # retain the device identity after expiry so a renewal can be requested
 GUEST_URL_WINDOW = 300  # guest signed URLs rotate every 5 minutes...
 GUEST_URL_TTL = 600     # ...and stay valid for at most 10 minutes
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O/1/I
@@ -115,11 +115,13 @@ def init_db() -> None:
                 code_hash TEXT NOT NULL UNIQUE,
                 guest_name TEXT,
                 expires_at TIMESTAMPTZ NOT NULL,
+                access_days INTEGER NOT NULL DEFAULT 7,
                 redeemed_at TIMESTAMPTZ,
                 revoked_at TIMESTAMPTZ,
                 created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
             )
         """))
+        conn.execute(text("ALTER TABLE viewer_guest_codes ADD COLUMN IF NOT EXISTS access_days INTEGER NOT NULL DEFAULT 7"))
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS viewer_guest_sessions (
                 token_hash TEXT PRIMARY KEY,
@@ -150,7 +152,6 @@ def thumbnail_bytes(contents: bytes) -> bytes:
         with Image.open(io.BytesIO(contents)) as image:
             if image.width * image.height > MAX_PIXELS:
                 raise ValueError("Image dimensions exceed the 50-megapixel limit")
-            image = ImageOps.exif_transpose(image)
             image = ImageOps.exif_transpose(image)
             image.thumbnail((THUMB_SIZE, THUMB_SIZE))
             output = io.BytesIO()
@@ -334,7 +335,8 @@ def find_guest(request: Request) -> dict | None:
         with get_engine().connect() as conn:
             row = conn.execute(text("""
                 SELECT c.id AS invite_id, c.owner_id, c.guest_name, c.expires_at,
-                       (c.expires_at > NOW()) AS active
+                       (c.expires_at > NOW()) AS active,
+                       EXISTS (SELECT 1 FROM viewer_guest_renewals r WHERE r.invite_id = c.id AND r.status = 'pending') AS renewal_pending
                 FROM viewer_guest_sessions s
                 JOIN viewer_guest_codes c ON c.id = s.invite_id
                 WHERE s.token_hash = :token_hash AND s.expires_at > NOW()
@@ -536,6 +538,7 @@ def create_app() -> FastAPI:
             "name": guest["guest_name"],
             "expires_at": guest["expires_at"].isoformat(),
             "expired": not guest["active"],
+            "renewal_pending": bool(guest.get("renewal_pending")),
         }
 
     @app.post("/api/guest/redeem")
@@ -546,7 +549,8 @@ def create_app() -> FastAPI:
         token = secrets.token_urlsafe(32)
         with get_engine().begin() as conn:
             invite = conn.execute(text(
-                "UPDATE viewer_guest_codes SET redeemed_at = NOW(), guest_name = :name "
+                "UPDATE viewer_guest_codes SET redeemed_at = NOW(), guest_name = :name, "
+                "expires_at = NOW() + access_days * INTERVAL '1 day' "
                 "WHERE code_hash = :code_hash AND redeemed_at IS NULL AND revoked_at IS NULL AND expires_at > NOW() "
                 "RETURNING id, expires_at"
             ), {"name": name, "code_hash": token_hash(normalize_code(body.code))}).mappings().first()
@@ -575,6 +579,11 @@ def create_app() -> FastAPI:
         name = body.name.strip()
         if not name:
             raise HTTPException(400, "Enter your name")
+        guest = find_guest(request)
+        if not guest:
+            raise HTTPException(401, "Sign in required")
+        if guest["active"]:
+            raise HTTPException(400, "Renewal can be requested after access expires")
         try:
             with get_engine().begin() as conn:
                 inserted = conn.execute(text(
@@ -582,7 +591,7 @@ def create_app() -> FastAPI:
                     "SELECT c.id, :name, :note FROM viewer_guest_sessions s "
                     "JOIN viewer_guest_codes c ON c.id = s.invite_id "
                     "WHERE s.token_hash = :token_hash AND s.expires_at > NOW() "
-                    "AND c.revoked_at IS NULL AND c.redeemed_at IS NOT NULL "
+                    "AND c.revoked_at IS NULL AND c.redeemed_at IS NOT NULL AND c.expires_at <= NOW() "
                     "RETURNING id"
                 ), {"name": name, "note": body.note.strip(), "token_hash": token_hash(token)}).first()
         except IntegrityError as exc:
@@ -607,7 +616,7 @@ def create_app() -> FastAPI:
         with get_engine().connect() as conn:
             rows = conn.execute(text(
                 "SELECT c.id, c.guest_name, c.expires_at, c.redeemed_at, c.revoked_at, c.created_at, "
-                "r.id AS renewal_id, r.note AS renewal_note, r.requested_at AS renewal_requested_at "
+                "r.id AS renewal_id, r.guest_name AS renewal_guest_name, r.note AS renewal_note, r.requested_at AS renewal_requested_at "
                 "FROM viewer_guest_codes c "
                 "LEFT JOIN viewer_guest_renewals r ON r.invite_id = c.id AND r.status = 'pending' "
                 "WHERE c.owner_id = :owner_id ORDER BY c.id DESC LIMIT 200"
@@ -618,7 +627,8 @@ def create_app() -> FastAPI:
             "redeemed_at": row["redeemed_at"].isoformat() if row["redeemed_at"] else None,
             "revoked_at": row["revoked_at"].isoformat() if row["revoked_at"] else None,
             "created_at": row["created_at"].isoformat(),
-            "renewal_id": row["renewal_id"], "renewal_note": row["renewal_note"],
+            "renewal_id": row["renewal_id"], "renewal_guest_name": row["renewal_guest_name"],
+            "renewal_note": row["renewal_note"],
             "renewal_requested_at": row["renewal_requested_at"].isoformat() if row["renewal_requested_at"] else None,
         } for row in rows]
 
@@ -628,8 +638,8 @@ def create_app() -> FastAPI:
         code = new_guest_code()
         with get_engine().begin() as conn:
             invite = conn.execute(text(
-                "INSERT INTO viewer_guest_codes (owner_id, code_hash, expires_at) "
-                "VALUES (:owner_id, :code_hash, NOW() + CAST(:days AS INTEGER) * INTERVAL '1 day') "
+                "INSERT INTO viewer_guest_codes (owner_id, code_hash, expires_at, access_days) "
+                "VALUES (:owner_id, :code_hash, NOW() + CAST(:days AS INTEGER) * INTERVAL '1 day', :days) "
                 "RETURNING id, expires_at"
             ), {"owner_id": owner["id"], "code_hash": token_hash(normalize_code(code)), "days": body.days}).mappings().one()
         # The plain code is returned exactly once; only its hash is stored.
