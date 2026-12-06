@@ -1,0 +1,19 @@
+{
+  "name": "Beast Wars Viewer",
+  "short_name": "Beast Wars",
+  "description": "Browse, orbit and zoom 3D models and images from your archive.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0d10",
+  "theme_color": "#0b0d10",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

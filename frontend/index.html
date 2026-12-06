@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0d10">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="Beast Wars Viewer: browse, orbit and zoom 3D models and images from your archive.">
+  <meta name="app-build" content="pair-reel-v8">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Beast Wars">
+  <title>Beast Wars Viewer</title>
+
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="manifest.json">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css?v=pair-reel-v9">
+
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+  <div class="app" data-auth="pending">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <div class="brand-text">
+          <h1>Beast Wars</h1>
+          <p>Viewer</p>
+        </div>
+      </div>
+      <div class="topbar-end auth-only">
+        <output class="count" id="asset-count" aria-label="Asset count">--</output>
+        <button type="button" class="btn btn-ghost btn-sm" id="sign-out-btn">Sign out</button>
+      </div>
+    </header>
+
+    <section class="auth" id="auth-panel" aria-labelledby="auth-title">
+      <div class="auth-card">
+        <p class="kicker" id="auth-kicker">Private archive</p>
+        <h2 id="auth-title">Sign in</h2>
+
+        <div class="auth-tabs" role="tablist" aria-label="Account access">
+          <button type="button" role="tab" class="auth-tab" id="tab-signin" data-mode="signin"
+                  aria-selected="true" aria-controls="auth-form">Sign in</button>
+          <button type="button" role="tab" class="auth-tab" id="tab-signup" data-mode="signup"
+                  aria-selected="false" aria-controls="auth-form">Create account</button>
+        </div>
+
+        <form class="auth-form" id="auth-form">
+          <label class="field">
+            <span>Email</span>
+            <input type="email" id="auth-email" name="email" autocomplete="email" required>
+          </label>
+          <label class="field">
+            <span>Password</span>
+            <input type="password" id="auth-password" name="password" autocomplete="current-password" required>
+          </label>
+          <p class="auth-error" id="auth-error" role="alert" hidden></p>
+          <button type="submit" class="btn btn-primary" id="auth-submit">Sign in</button>
+        </form>
+
+        <p class="auth-foot">Your archive is private to your account.</p>
+      </div>
+    </section>
+
+    <main class="deck auth-only">
+      <section class="stage" aria-label="Asset viewer">
+        <div class="stage-frame" aria-hidden="true"></div>
+
+        <div class="viewer">
+          <div class="viewer-host" id="glb-host" hidden></div>
+          <div class="viewer-host" id="img-host" tabindex="0" role="img" aria-label="Image viewer. Pinch or drag to pan, use plus and minus keys to zoom." hidden>
+            <img id="pic" alt="" draggable="false">
+          </div>
+          <div class="view-toggle" id="view-toggle" role="group" aria-label="Choose model or paired image" hidden>
+            <button type="button" class="view-toggle-btn is-active" id="model-view-btn" aria-pressed="true">3D Model</button>
+            <button type="button" class="view-toggle-btn" id="paired-image-btn" aria-pressed="false">PNG Image</button>
+          </div>
+          <span class="zoom-readout" id="zoom-readout" aria-hidden="true">1.0×</span>
+        </div>
+
+        <div class="overlay" id="overlay" data-state="" hidden>
+          <div class="state" data-state="loading" role="status" hidden>
+            <div class="spinner" aria-hidden="true"></div>
+            <p id="loading-text">Spooling…</p>
+          </div>
+
+          <div class="state" data-state="empty" hidden>
+            <p class="kicker">Archive offline</p>
+            <h2>No assets yet</h2>
+            <p>Add .glb models or .png, .jpg and .webp images to start the reel.</p>
+            <button type="button" class="btn btn-primary" id="empty-upload-btn">Upload</button>
+          </div>
+
+          <div class="state" data-state="error" role="alert" hidden>
+            <p class="kicker kicker-error">Signal lost</p>
+            <h2>Something went wrong</h2>
+            <p id="error-text"></p>
+            <button type="button" class="btn btn-ghost" id="retry-btn">Retry</button>
+          </div>
+        </div>
+
+        <div class="meta">
+          <div class="meta-text">
+            <h2 class="meta-title" id="meta-title">No asset</h2>
+            <p class="meta-sub" id="meta-sub"></p>
+          </div>
+          <span class="kind" id="meta-kind"></span>
+        </div>
+      </section>
+
+      <section class="reel" aria-label="Filmstrip">
+        <div class="reel-head">
+          <span>Reel</span>
+          <span class="stage-hint" id="viewer-hint"></span>
+          <span id="strip-hint"></span>
+        </div>
+        <ul class="strip" id="strip"></ul>
+      </section>
+    </main>
+
+    <footer class="actions auth-only">
+      <button type="button" class="btn btn-primary" id="upload-btn">Upload</button>
+      <button type="button" class="btn btn-danger" id="delete-btn" disabled>Delete</button>
+    </footer>
+
+    <input type="file" id="file-input" multiple hidden
+           accept=".glb,.png,.jpg,.jpeg,.webp,model/gltf-binary,image/png,image/jpeg,image/webp">
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <dialog id="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog" class="dialog-body">
+      <h2 id="confirm-title">Erase from archive?</h2>
+      <p>This permanently removes <strong id="confirm-name"></strong>.</p>
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="btn btn-ghost">Keep</button>
+        <button type="submit" value="confirm" class="btn btn-danger">Delete</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js?v=pair-reel-v9"></script>
+</body>
+</html>

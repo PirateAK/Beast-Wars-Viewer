@@ -1,0 +1,983 @@
+/* Beast Wars Viewer — vanilla ES module.
+   Same-origin JSON API under /api. Three.js is lazy-loaded on the first GLB. */
+
+const API = '/api';
+const UPLOAD_EXT = ['.glb', '.png', '.jpg', '.jpeg', '.webp'];
+
+const $ = (sel) => document.querySelector(sel);
+
+const dom = {
+  app: $('.app'),
+  signOutBtn: $('#sign-out-btn'),
+  authTitle: $('#auth-title'),
+  authKicker: $('#auth-kicker'),
+  authTabs: document.querySelectorAll('.auth-tab'),
+  authForm: $('#auth-form'),
+  authEmail: $('#auth-email'),
+  authPassword: $('#auth-password'),
+  authSubmit: $('#auth-submit'),
+  authError: $('#auth-error'),
+  count: $('#asset-count'),
+  strip: $('#strip'),
+  stripHint: $('#strip-hint'),
+  glbHost: $('#glb-host'),
+  imgHost: $('#img-host'),
+  pic: $('#pic'),
+  zoomReadout: $('#zoom-readout'),
+  hint: $('#viewer-hint'),
+  viewToggle: $('#view-toggle'),
+  modelViewBtn: $('#model-view-btn'),
+  pairedImageBtn: $('#paired-image-btn'),
+  overlay: $('#overlay'),
+  loadingText: $('#loading-text'),
+  errorText: $('#error-text'),
+  retryBtn: $('#retry-btn'),
+  emptyUploadBtn: $('#empty-upload-btn'),
+  metaTitle: $('#meta-title'),
+  metaSub: $('#meta-sub'),
+  metaKind: $('#meta-kind'),
+  uploadBtn: $('#upload-btn'),
+  deleteBtn: $('#delete-btn'),
+  fileInput: $('#file-input'),
+  toast: $('#toast'),
+  dialog: $('#confirm-dialog'),
+  dialogName: $('#confirm-name'),
+};
+
+const state = {
+  assets: [],
+  selectedId: null,
+  busy: false,
+  token: 0,      // invalidates in-flight async loads when the view changes
+  retry: null,
+  authClient: null,
+  authMode: 'signin', // 'signin' | 'signup'
+  authBusy: false,
+  viewMode: 'model',
+};
+
+class ApiError extends Error {
+  constructor(message, status) {
+    super(message);
+    this.status = status;
+  }
+}
+
+/* ---------- Helpers ---------- */
+
+const keyOf = (id) => String(id);
+const extOf = (name = '') => {
+  const i = name.lastIndexOf('.');
+  return i >= 0 ? name.slice(i).toLowerCase() : '';
+};
+const isGlb = (a) => extOf(a.name) === '.glb' || a.mime_type === 'model/gltf-binary';
+const contentUrl = (a) => a.content_url || `${API}/assets/${encodeURIComponent(a.id)}/content`;
+const thumbUrl = (a) => a.thumbnail_url || `${API}/assets/${encodeURIComponent(a.id)}/thumbnail`;
+
+function formatBytes(n) {
+  if (!Number.isFinite(n)) return '';
+  const units = ['B', 'KB', 'MB', 'GB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v.toFixed(i ? 1 : 0)} ${units[i]}`;
+}
+
+function formatDate(s) {
+  const d = new Date(s);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleDateString(undefined, { year: 'numeric', month: 'short', day: '2-digit' }).toUpperCase();
+}
+
+function currentAsset() {
+  return state.assets.find((a) => keyOf(a.id) === keyOf(state.selectedId)) || null;
+}
+
+// A PNG paired to a GLB is not a filmstrip tile; it is reached via the model's toggle.
+const pairedOwnerOf = (asset) => (asset && !isGlb(asset)
+  ? state.assets.find((g) => isGlb(g) && g.paired_image_id != null && keyOf(g.paired_image_id) === keyOf(asset.id)) || null
+  : null);
+
+// The asset a delete acts on: the paired PNG while it is on screen, otherwise the selection.
+function deleteTarget() {
+  const a = currentAsset();
+  if (a && isGlb(a) && state.viewMode === 'image' && a.paired_image_id != null) {
+    return state.assets.find((x) => keyOf(x.id) === keyOf(a.paired_image_id)) || null;
+  }
+  return a;
+}
+
+/* ---------- API ---------- */
+
+async function api(path, { method = 'GET', body } = {}) {
+  let res;
+  try {
+    res = await fetch(`${API}${path}`, {
+      method,
+      body,
+      headers: { Accept: 'application/json' },
+      credentials: 'same-origin',
+    });
+  } catch {
+    throw new ApiError('Network unavailable. Check the connection.', 0);
+  }
+
+  if (!res.ok) {
+    if (res.status === 401) {
+      onSignedOut();
+      throw new ApiError('Sign in required.', 401);
+    }
+    let detail = '';
+    try {
+      const data = await res.json();
+      detail = typeof data.detail === 'string' ? data.detail : '';
+    } catch { /* non-JSON error body */ }
+    throw new ApiError(detail || `Request failed (HTTP ${res.status}).`, res.status);
+  }
+
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+/* ---------- Feedback ---------- */
+
+let toastTimer = 0;
+
+function showToast(message, tone = 'info', { sticky = false } = {}) {
+  clearTimeout(toastTimer);
+  dom.toast.textContent = message;
+  dom.toast.dataset.tone = tone;
+  dom.toast.classList.add('is-visible');
+  if (!sticky) {
+    toastTimer = setTimeout(() => dom.toast.classList.remove('is-visible'), 3600);
+  }
+}
+
+function showOverlay(name, message = '') {
+  dom.overlay.dataset.state = name || '';
+  dom.overlay.hidden = !name;
+  for (const s of dom.overlay.querySelectorAll('[data-state]')) {
+    if (s === dom.overlay) continue;
+    s.hidden = s.dataset.state !== name;
+  }
+  if (name === 'loading') dom.loadingText.textContent = message;
+  if (name === 'error') dom.errorText.textContent = message;
+}
+
+function setBusy(busy) {
+  state.busy = busy;
+  dom.uploadBtn.disabled = busy;
+  dom.emptyUploadBtn.disabled = busy;
+  dom.deleteBtn.disabled = busy || !state.selectedId;
+}
+
+function setMeta(asset) {
+  if (!asset) {
+    dom.metaTitle.textContent = 'No asset';
+    dom.metaSub.textContent = '';
+    dom.metaKind.textContent = '';
+    dom.metaKind.removeAttribute('data-kind');
+    dom.hint.textContent = '';
+    dom.viewToggle.hidden = true;
+    state.viewMode = 'model';
+    return;
+  }
+  const glb = isGlb(asset);
+  const canToggle = glb && !!asset.paired_image_content_url;
+  dom.metaTitle.textContent = asset.name;
+  dom.metaSub.textContent = [formatBytes(asset.size_bytes), formatDate(asset.created_at)]
+    .filter(Boolean)
+    .join(' · ');
+  dom.metaKind.textContent = canToggle ? '' : (glb ? '3D · GLB' : 'Image');
+  dom.metaKind.dataset.kind = glb ? 'glb' : 'image';
+  dom.hint.textContent = glb ? 'Drag to orbit · Pinch to zoom' : 'Pinch · Drag to pan · Double-tap';
+  dom.viewToggle.hidden = !canToggle;
+  if (!canToggle) state.viewMode = 'model';
+  dom.viewToggle.dataset.mode = state.viewMode;
+  dom.modelViewBtn.classList.toggle('is-active', state.viewMode === 'model');
+  dom.pairedImageBtn.classList.toggle('is-active', state.viewMode === 'image');
+  dom.modelViewBtn.setAttribute('aria-pressed', String(state.viewMode === 'model'));
+  dom.pairedImageBtn.setAttribute('aria-pressed', String(state.viewMode === 'image'));
+  dom.pairedImageBtn.textContent = `PNG · ${(asset.paired_image_name || 'Image').replace(/\.[^.]+$/, '')}`;
+}
+
+/* ---------- Filmstrip ---------- */
+
+function renderSkeleton() {
+  const frag = document.createDocumentFragment();
+  for (let i = 0; i < 4; i++) {
+    const li = document.createElement('li');
+    const tile = document.createElement('span');
+    tile.className = 'frame skeleton';
+    tile.style.setProperty('--i', i);
+    li.append(tile);
+    frag.append(li);
+  }
+  dom.strip.replaceChildren(frag);
+  dom.count.textContent = '--';
+  dom.stripHint.textContent = '';
+}
+
+function renderStrip() {
+  const frag = document.createDocumentFragment();
+  const visible = state.assets.filter((a) => !pairedOwnerOf(a));
+
+  visible.forEach((a, i) => {
+    const glb = isGlb(a);
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'frame';
+    btn.style.setProperty('--i', i);
+    btn.dataset.id = keyOf(a.id);
+    btn.setAttribute('aria-pressed', String(keyOf(a.id) === keyOf(state.selectedId)));
+    btn.setAttribute('aria-label', `${a.name}, ${glb ? '3D model' : 'image'}`);
+
+    const glyph = document.createElement('span');
+    glyph.className = 'glyph';
+    glyph.setAttribute('aria-hidden', 'true');
+    glyph.textContent = glb ? 'GLB' : 'IMG';
+
+    const img = new Image();
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.src = (glb && a.paired_image_thumbnail_url) || a.thumbnail_url || thumbUrl(a);
+    img.addEventListener('error', () => img.remove());
+
+    const label = document.createElement('span');
+    label.className = 'frame-label';
+    label.textContent = a.name;
+
+    btn.append(glyph, img, label);
+    btn.addEventListener('click', () => select(a.id));
+    li.append(btn);
+    frag.append(li);
+  });
+
+  dom.strip.replaceChildren(frag);
+  const n = visible.length;
+  dom.count.textContent = String(n).padStart(2, '0');
+  dom.stripHint.textContent = n > 1 ? 'Swipe to browse' : '';
+}
+
+function markSelected() {
+  for (const btn of dom.strip.querySelectorAll('.frame[data-id]')) {
+    const on = btn.dataset.id === keyOf(state.selectedId);
+    btn.setAttribute('aria-pressed', String(on));
+    if (on) btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+  }
+}
+
+/* ---------- Selection & view switching ---------- */
+
+function select(id, { force = false } = {}) {
+  let asset = state.assets.find((a) => keyOf(a.id) === keyOf(id));
+  if (!asset) return;
+
+  const owner = pairedOwnerOf(asset);
+  if (owner) {
+    asset = owner;
+    state.viewMode = 'image';
+    force = true;
+  }
+
+  const changed = keyOf(asset.id) !== keyOf(state.selectedId);
+  state.selectedId = asset.id;
+  markSelected();
+  dom.deleteBtn.disabled = state.busy;
+
+  if (!changed && !force) return;
+  showAsset(asset);
+}
+
+function showAsset(asset) {
+  const token = ++state.token;
+  setMeta(asset);
+  if (isGlb(asset)) {
+    if (state.viewMode === 'image' && asset.paired_image_content_url) {
+      showImage({ ...asset, content_url: asset.paired_image_content_url }, token);
+    } else {
+      state.viewMode = 'model';
+      setMeta(asset);
+      showGlb(asset, token);
+    }
+  } else {
+    state.viewMode = 'image';
+    setMeta(asset);
+    showImage(asset, token);
+  }
+}
+
+function clearViewer() {
+  state.token++;
+  stopGlbLoop();
+  clearGlbModel();
+  dom.pic.removeAttribute('src');
+  dom.imgHost.hidden = true;
+  dom.glbHost.hidden = true;
+  setMeta(null);
+}
+
+function showEmpty() {
+  state.retry = null;
+  state.selectedId = null;
+  showOverlay('empty');
+  dom.deleteBtn.disabled = true;
+}
+
+/* ---------- Image viewer (pan / pinch / wheel / double-tap) ---------- */
+
+const panZoom = (() => {
+  const MIN = 1;
+  const MAX = 6;
+  const view = { s: 1, x: 0, y: 0 };
+  const pointers = new Map();   // id -> { x, y, sx, sy, t }
+  let base = null;              // pinch baseline
+  let last = null;              // single-pointer pan anchor
+  let lastTap = null;           // { t, x, y }
+  const host = dom.imgHost;
+  const img = dom.pic;
+
+  const local = (e) => {
+    const r = host.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  };
+
+  function clampView() {
+    const { width: w, height: h } = host.getBoundingClientRect();
+    view.s = Math.min(MAX, Math.max(MIN, view.s));
+    if (view.s <= MIN) {
+      view.x = 0;
+      view.y = 0;
+    } else {
+      view.x = Math.min(0, Math.max(w * (1 - view.s), view.x));
+      view.y = Math.min(0, Math.max(h * (1 - view.s), view.y));
+    }
+  }
+
+  function apply() {
+    clampView();
+    img.style.transform = `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.s})`;
+    dom.zoomReadout.textContent = `${view.s.toFixed(1)}×`;
+    host.dataset.zoomed = String(view.s > 1.01);
+  }
+
+  // Scale by `next` while keeping the screen point (px, py) stationary.
+  function zoomAt(px, py, next) {
+    const ix = (px - view.x) / view.s;
+    const iy = (py - view.y) / view.s;
+    view.s = next;
+    view.x = px - ix * view.s;
+    view.y = py - iy * view.s;
+    apply();
+  }
+
+  function rebase() {
+    const pts = [...pointers.values()];
+    base = null;
+    last = null;
+    if (pts.length >= 2) {
+      const [a, b] = pts;
+      base = {
+        dist: Math.hypot(a.x - b.x, a.y - b.y) || 1,
+        s: view.s,
+        x: view.x,
+        y: view.y,
+        mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 },
+      };
+    } else if (pts.length === 1) {
+      last = { x: pts[0].x, y: pts[0].y };
+    }
+  }
+
+  function reset() {
+    view.s = 1;
+    view.x = 0;
+    view.y = 0;
+    apply();
+  }
+
+  function onDown(e) {
+    if (e.button > 0) return;
+    host.setPointerCapture(e.pointerId);
+    const p = local(e);
+    pointers.set(e.pointerId, { ...p, sx: p.x, sy: p.y, t: performance.now() });
+    rebase();
+  }
+
+  function onMove(e) {
+    const prev = pointers.get(e.pointerId);
+    if (!prev) return;
+    const p = local(e);
+    pointers.set(e.pointerId, { ...prev, x: p.x, y: p.y });
+
+    const pts = [...pointers.values()];
+    if (pts.length >= 2 && base) {
+      const [a, b] = pts;
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const mid = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      // Image-space point under the original pinch midpoint.
+      const ix = (base.mid.x - base.x) / base.s;
+      const iy = (base.mid.y - base.y) / base.s;
+      view.s = base.s * (dist / base.dist);
+      view.x = mid.x - ix * view.s;
+      view.y = mid.y - iy * view.s;
+      apply();
+    } else if (pts.length === 1 && last) {
+      view.x += p.x - last.x;
+      view.y += p.y - last.y;
+      last = { x: p.x, y: p.y };
+      apply();
+    }
+  }
+
+  function onUp(e) {
+    const info = pointers.get(e.pointerId);
+    if (!info) return;
+    const wasSolo = pointers.size === 1;
+    pointers.delete(e.pointerId);
+
+    // Double-tap (touch/pen) toggles between fit and 2.5× at the tap point.
+    if (wasSolo && e.type === 'pointerup' && e.pointerType !== 'mouse') {
+      const moved = Math.hypot(info.x - info.sx, info.y - info.sy);
+      const now = performance.now();
+      if (moved < 12 && now - info.t < 300) {
+        const isDouble = lastTap && now - lastTap.t < 320 && Math.hypot(info.x - lastTap.x, info.y - lastTap.y) < 36;
+        if (isDouble) {
+          lastTap = null;
+          if (view.s > 1.01) reset();
+          else zoomAt(info.x, info.y, 2.5);
+        } else {
+          lastTap = { t: now, x: info.x, y: info.y };
+        }
+      }
+    }
+    rebase();
+  }
+
+  function onWheel(e) {
+    e.preventDefault();
+    const p = local(e);
+    zoomAt(p.x, p.y, view.s * Math.exp(-e.deltaY * 0.0015));
+  }
+
+  function onKey(e) {
+    const c = { x: host.clientWidth / 2, y: host.clientHeight / 2 };
+    if (e.key === '+' || e.key === '=') zoomAt(c.x, c.y, view.s * 1.25);
+    else if (e.key === '-' || e.key === '_') zoomAt(c.x, c.y, view.s / 1.25);
+    else if (e.key === '0') reset();
+    else if (e.key.startsWith('Arrow') && view.s > 1) {
+      const step = 40;
+      if (e.key === 'ArrowLeft') view.x += step;
+      if (e.key === 'ArrowRight') view.x -= step;
+      if (e.key === 'ArrowUp') view.y += step;
+      if (e.key === 'ArrowDown') view.y -= step;
+      apply();
+    } else return;
+    e.preventDefault();
+  }
+
+  host.addEventListener('pointerdown', onDown);
+  host.addEventListener('pointermove', onMove);
+  host.addEventListener('pointerup', onUp);
+  host.addEventListener('pointercancel', (e) => {
+    pointers.delete(e.pointerId);
+    rebase();
+  });
+  host.addEventListener('wheel', onWheel, { passive: false });
+  host.addEventListener('keydown', onKey);
+  window.addEventListener('resize', () => { if (!host.hidden) apply(); });
+
+  return { reset, apply };
+})();
+
+function showImage(asset, token) {
+  stopGlbLoop();
+  clearGlbModel();
+  dom.glbHost.hidden = true;
+  dom.imgHost.hidden = false;
+  panZoom.reset();
+  showOverlay('loading', 'Developing image…');
+  state.retry = () => showAsset(asset);
+
+  // Preload so the viewer swaps in only once the bitmap is ready.
+  const url = contentUrl(asset);
+  const loader = new Image();
+  loader.onload = () => {
+    if (token !== state.token) return;
+    dom.pic.src = url;
+    showOverlay(null);
+  };
+  loader.onerror = () => {
+    if (token !== state.token) return;
+    showOverlay('error', 'This image could not be loaded.');
+  };
+  loader.src = url;
+}
+
+/* ---------- GLB viewer (Three.js, lazy) ---------- */
+
+let three = null;   // { THREE, OrbitControls, GLTFLoader }
+let glb = null;     // { THREE, renderer, scene, camera, controls, model, running }
+
+async function loadThree() {
+  if (three) return three;
+  const [THREE, controlsMod, loaderMod] = await Promise.all([
+    import('three'),
+    import('three/addons/controls/OrbitControls.js'),
+    import('three/addons/loaders/GLTFLoader.js'),
+  ]);
+  three = { THREE, OrbitControls: controlsMod.OrbitControls, GLTFLoader: loaderMod.GLTFLoader };
+  return three;
+}
+
+function ensureScene() {
+  if (glb) return glb;
+  const { THREE, OrbitControls } = three;
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, powerPreference: 'high-performance' });
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.05;
+  dom.glbHost.append(renderer.domElement);
+
+  const scene = new THREE.Scene();
+  const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
+
+  scene.add(new THREE.HemisphereLight(0xfff1d6, 0x1b1f26, 1.6));
+  const key = new THREE.DirectionalLight(0xffffff, 2.2);
+  key.position.set(4, 8, 6);
+  scene.add(key);
+  const rim = new THREE.DirectionalLight(0xffb000, 1.6);
+  rim.position.set(-6, 3, -5);
+  scene.add(rim);
+
+  const controls = new OrbitControls(camera, renderer.domElement);
+  controls.enableDamping = true;
+  controls.dampingFactor = 0.08;
+  controls.screenSpacePanning = true;
+  // Defaults: one finger rotates, two fingers pinch-zoom and pan.
+
+  const resize = () => {
+    const w = dom.glbHost.clientWidth;
+    const h = dom.glbHost.clientHeight;
+    if (!w || !h) return;
+    renderer.setSize(w, h, false);
+    camera.aspect = w / h;
+    camera.updateProjectionMatrix();
+  };
+  new ResizeObserver(resize).observe(dom.glbHost);
+
+  glb = { THREE, renderer, scene, camera, controls, model: null, running: false };
+  resize();
+  return glb;
+}
+
+function loadGltf(url, onProgress) {
+  return new Promise((resolve, reject) => {
+    const loader = new three.GLTFLoader();
+    loader.load(
+      url,
+      (gltf) => resolve(gltf),
+      (ev) => { if (ev.lengthComputable) onProgress(Math.round((ev.loaded / ev.total) * 100)); },
+      (err) => reject(err instanceof Error ? err : new Error('The model file could not be parsed.')),
+    );
+  });
+}
+
+function disposeObject(obj) {
+  obj.traverse((node) => {
+    if (node.geometry) node.geometry.dispose();
+    const mats = Array.isArray(node.material) ? node.material : node.material ? [node.material] : [];
+    for (const m of mats) {
+      for (const key of Object.keys(m)) {
+        const v = m[key];
+        if (v && v.isTexture) v.dispose();
+      }
+      m.dispose();
+    }
+  });
+}
+
+function clearGlbModel() {
+  if (!glb || !glb.model) return;
+  glb.scene.remove(glb.model);
+  disposeObject(glb.model);
+  glb.model = null;
+}
+
+function frameModel(object) {
+  const { THREE, camera, controls } = glb;
+  const box = new THREE.Box3().setFromObject(object);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  object.position.sub(center);
+
+  const maxDim = Math.max(size.x, size.y, size.z) || 1;
+  const vFov = THREE.MathUtils.degToRad(camera.fov);
+  const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+  const fov = Math.min(vFov, hFov);
+  const dist = (maxDim / 2) / Math.tan(fov / 2) * 1.35;
+
+  camera.near = maxDim / 100;
+  camera.far = maxDim * 100;
+  camera.updateProjectionMatrix();
+  camera.position.set(dist * 0.55, dist * 0.35, dist);
+  controls.target.set(0, 0, 0);
+  controls.minDistance = maxDim * 0.3;
+  controls.maxDistance = maxDim * 8;
+  controls.update();
+}
+
+function startGlbLoop() {
+  if (!glb || glb.running) return;
+  glb.running = true;
+  glb.renderer.setAnimationLoop(() => {
+    glb.controls.update();
+    glb.renderer.render(glb.scene, glb.camera);
+  });
+}
+
+function stopGlbLoop() {
+  if (!glb || !glb.running) return;
+  glb.renderer.setAnimationLoop(null);
+  glb.running = false;
+}
+
+async function showGlb(asset, token) {
+  stopGlbLoop();
+  clearGlbModel();
+  dom.imgHost.hidden = true;
+  dom.glbHost.hidden = false;
+  showOverlay('loading', 'Spooling model…');
+  state.retry = () => showAsset(asset);
+
+  try {
+    await loadThree();
+    if (token !== state.token) return;
+    ensureScene();
+
+    const gltf = await loadGltf(contentUrl(asset), (pct) => {
+      if (token === state.token) dom.loadingText.textContent = `Spooling model… ${pct}%`;
+    });
+
+    if (token !== state.token) {
+      disposeObject(gltf.scene);
+      return;
+    }
+
+    clearGlbModel();
+    glb.model = gltf.scene;
+    glb.scene.add(gltf.scene);
+    frameModel(gltf.scene);
+    showOverlay(null);
+    startGlbLoop();
+  } catch (err) {
+    if (token !== state.token) return;
+    const offline = !three;
+    showOverlay(
+      'error',
+      offline
+        ? 'The 3D engine could not be downloaded. Check the connection and retry.'
+        : err.message || 'The model could not be loaded.',
+    );
+  }
+}
+
+/* ---------- Data loading ---------- */
+
+async function loadAssets({ selectId = null } = {}) {
+  const hadItems = state.assets.length > 0;
+  if (!hadItems) renderSkeleton();
+  showOverlay(null);
+
+  try {
+    const list = await api('/assets');
+    state.assets = Array.isArray(list) ? list : [];
+    renderStrip();
+
+    if (!state.assets.length) {
+      clearViewer();
+      showEmpty();
+      return;
+    }
+
+    const wanted = selectId != null
+      ? state.assets.find((a) => keyOf(a.id) === keyOf(selectId))
+      : null;
+    const keep = state.assets.find((a) => keyOf(a.id) === keyOf(state.selectedId));
+    select((wanted || keep || state.assets[0]).id, { force: !keep || !!wanted });
+  } catch (err) {
+    if (err.status === 401) return; // api() already switched to the sign-in view
+    state.retry = () => loadAssets({ selectId });
+    dom.strip.replaceChildren();
+    dom.count.textContent = '--';
+    showOverlay('error', err.message);
+  }
+}
+
+async function handleFiles(fileList) {
+  const files = [...fileList];
+  dom.fileInput.value = '';
+
+  const valid = files.filter((f) => UPLOAD_EXT.includes(extOf(f.name)));
+  const skipped = files.length - valid.length;
+  if (skipped) showToast(`${skipped} file${skipped > 1 ? 's' : ''} skipped. Use GLB, PNG, JPG or WEBP.`, 'error');
+  if (!valid.length) return;
+
+  setBusy(true);
+  let lastId = null;
+  let ok = 0;
+  const failed = [];
+
+  for (let i = 0; i < valid.length; i++) {
+    const file = valid[i];
+    showToast(`Uploading ${i + 1} of ${valid.length}: ${file.name}`, 'info', { sticky: true });
+    const body = new FormData();
+    body.append('file', file, file.name);
+    try {
+      const meta = await api('/assets', { method: 'POST', body });
+      ok++;
+      lastId = meta?.id ?? lastId;
+    } catch (err) {
+      failed.push(`${file.name}: ${err.message}`);
+    }
+  }
+
+  setBusy(false);
+
+  if (ok) await loadAssets({ selectId: lastId });
+
+  if (failed.length) {
+    showToast(`${failed.length} upload${failed.length > 1 ? 's' : ''} failed. ${failed[0]}`, 'error');
+  } else {
+    showToast(`${ok} asset${ok > 1 ? 's' : ''} added to the reel.`, 'success');
+  }
+}
+
+async function deleteAsset(id) {
+  const idx = state.assets.findIndex((a) => keyOf(a.id) === keyOf(id));
+  if (idx < 0) return;
+
+  setBusy(true);
+  try {
+    await api(`/assets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  } catch (err) {
+    setBusy(false);
+    if (err.status !== 404) {
+      showToast(`Delete failed. ${err.message}`, 'error');
+      return;
+    }
+    // Already gone server-side: fall through and refresh the reel.
+  }
+  setBusy(false);
+
+  const owner = pairedOwnerOf(state.assets[idx]);
+  state.assets.splice(idx, 1);
+  for (const g of state.assets) {
+    if (isGlb(g) && g.paired_image_id != null && keyOf(g.paired_image_id) === keyOf(id)) {
+      Object.assign(g, {
+        paired_image_id: null, paired_image_name: null,
+        paired_image_content_url: null, paired_image_thumbnail_url: null,
+      });
+    }
+  }
+  // Deleting a paired PNG keeps its model on screen (in model view).
+  const next = owner ?? state.assets[idx] ?? state.assets[idx - 1] ?? null;
+  if (owner) state.viewMode = 'model';
+  state.selectedId = null;
+  renderStrip();
+
+  if (next) {
+    select(next.id, { force: true });
+  } else {
+    clearViewer();
+    showEmpty();
+  }
+  showToast('Erased from archive.', 'success');
+}
+
+/* ---------- Auth (Neon Auth via same-origin /api/neon-auth proxy) ---------- */
+
+const AUTH_SDK_URL = 'https://esm.sh/@neondatabase/neon-js@latest/auth';
+const AUTH_BASE = `${window.location.origin}/api/neon-auth`;
+
+const AUTH_COPY = {
+  signin: { kicker: 'Private archive', title: 'Sign in', submit: 'Sign in', autocomplete: 'current-password' },
+  signup: { kicker: 'New recruit', title: 'Create account', submit: 'Create account', autocomplete: 'new-password' },
+};
+
+function setAuthView(view) {
+  dom.app.dataset.auth = view; // 'pending' | 'signed-out' | 'signed-in'
+}
+
+function showAuthError(message) {
+  dom.authError.textContent = message;
+  dom.authError.hidden = !message;
+}
+
+function setAuthBusy(busy) {
+  state.authBusy = busy;
+  dom.authSubmit.disabled = busy;
+  dom.authEmail.disabled = busy;
+  dom.authPassword.disabled = busy;
+}
+
+function setAuthMode(mode) {
+  const copy = AUTH_COPY[mode];
+  state.authMode = mode;
+  dom.authKicker.textContent = copy.kicker;
+  dom.authTitle.textContent = copy.title;
+  dom.authSubmit.textContent = copy.submit;
+  dom.authPassword.autocomplete = copy.autocomplete;
+  dom.authPassword.minLength = mode === 'signup' ? 8 : 0;
+  for (const tab of dom.authTabs) {
+    tab.setAttribute('aria-selected', String(tab.dataset.mode === mode));
+  }
+  showAuthError('');
+}
+
+async function loadAuthClient() {
+  const { createAuthClient } = await import(AUTH_SDK_URL);
+  return createAuthClient(AUTH_BASE);
+}
+
+async function currentUser() {
+  try {
+    const { data } = await state.authClient.getSession();
+    return data?.user ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function enterApp() {
+  setAuthView('signed-in');
+  dom.authPassword.value = '';
+  showAuthError('');
+  loadAssets();
+}
+
+function onSignedOut() {
+  state.assets = [];
+  state.selectedId = null;
+  if (dom.dialog.open) dom.dialog.close();
+  clearViewer(); // also bumps state.token, dropping in-flight loads
+  renderStrip();
+  dom.count.textContent = '--';
+  showOverlay('');
+  setBusy(false);
+  setAuthView('signed-out');
+}
+
+async function boot() {
+  setAuthView('pending');
+  setAuthMode(state.authMode);
+  try {
+    state.authClient = await loadAuthClient();
+  } catch {
+    dom.authSubmit.disabled = true;
+    showAuthError('Sign-in service is unreachable. Reload to try again.');
+    setAuthView('signed-out');
+    return;
+  }
+  if (await currentUser()) enterApp();
+  else setAuthView('signed-out');
+}
+
+for (const tab of dom.authTabs) {
+  tab.addEventListener('click', () => setAuthMode(tab.dataset.mode));
+}
+
+dom.authForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (state.authBusy || !state.authClient) return;
+
+  const email = dom.authEmail.value.trim();
+  const password = dom.authPassword.value;
+  const signup = state.authMode === 'signup';
+
+  setAuthBusy(true);
+  showAuthError('');
+  try {
+    const result = signup
+      ? await state.authClient.signUp.email({ email, password, name: email.split('@')[0] })
+      : await state.authClient.signIn.email({ email, password });
+    if (result?.error) throw new Error(result.error.message || 'Authentication failed.');
+
+    if (await currentUser()) {
+      enterApp();
+    } else if (signup) {
+      // Account created without a session (e.g. email verification required).
+      setAuthMode('signin');
+      showToast('Account created. Verify your email, then sign in.', 'success');
+    } else {
+      throw new Error('Sign-in did not start a session.');
+    }
+  } catch (err) {
+    showAuthError(err.message || 'Something went wrong. Try again.');
+  } finally {
+    setAuthBusy(false);
+  }
+});
+
+dom.signOutBtn.addEventListener('click', async () => {
+  dom.signOutBtn.disabled = true;
+  try {
+    await state.authClient?.signOut();
+  } catch { /* clear the local view regardless */ }
+  dom.signOutBtn.disabled = false;
+  onSignedOut();
+  setAuthMode('signin');
+  showToast('Signed out.', 'success');
+});
+
+/* ---------- Model / paired PNG toggle ---------- */
+
+dom.modelViewBtn.addEventListener('click', () => setModelView('model'));
+dom.pairedImageBtn.addEventListener('click', () => setModelView('image'));
+
+function setModelView(mode) {
+  const asset = currentAsset();
+  if (!asset || !isGlb(asset) || !asset.paired_image_content_url) return;
+  state.viewMode = mode;
+  setMeta(asset);
+  const token = ++state.token;
+  if (mode === 'image') showImage({ ...asset, content_url: asset.paired_image_content_url }, token);
+  else showGlb(asset, token);
+}
+
+/* ---------- Wiring ---------- */
+
+dom.uploadBtn.addEventListener('click', () => dom.fileInput.click());
+dom.emptyUploadBtn.addEventListener('click', () => dom.fileInput.click());
+dom.fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
+dom.retryBtn.addEventListener('click', () => state.retry?.());
+
+dom.deleteBtn.addEventListener('click', () => {
+  const a = deleteTarget();
+  if (!a) return;
+  dom.dialogName.textContent = a.name;
+  dom.dialog.showModal();
+});
+
+dom.dialog.addEventListener('close', () => {
+  const target = deleteTarget();
+  if (dom.dialog.returnValue !== 'confirm' || !target) return;
+  deleteAsset(target.id);
+});
+
+// Desktop drag-and-drop onto the window.
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault();
+  if (e.dataTransfer?.files?.length && !state.busy) handleFiles(e.dataTransfer.files);
+});
+
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  navigator.serviceWorker.register('sw.js').catch(() => { /* offline shell is optional */ });
+}
+
+boot();

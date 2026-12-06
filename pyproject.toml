@@ -1,0 +1,14 @@
+[project]
+name = "beast-wars-viewer"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "boto3>=1.44.19",
+    "fastapi>=0.165.2",
+    "httpx>=0.29.0",
+    "pillow>=13.0.0",
+    "psycopg2-binary>=2.9.13",
+    "python-multipart>=0.0.34",
+    "sqlalchemy>=2.1.10",
+    "uvicorn>=0.55.0",
+]
