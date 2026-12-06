@@ -35,12 +35,20 @@ echo.
 echo  This PC's IPv4 addresses:
 ipconfig | findstr /C:"IPv4"
 echo.
-echo  Starting the server - leave this window open.
-echo  To stop: press Ctrl+C, then Y.
+echo Starting the server - leave this window open.
+echo To stop: press Ctrl+C, then Y.
 echo.
 
+:runserver
 start "" /min cmd /c "timeout /t 3 /nobreak >nul & start "" http://localhost:8000"
 uv run uvicorn main:app --host 0.0.0.0 --port 8000
+if errorlevel 1 (
+    echo.
+    echo The server exited with an error. Restarting in 5 seconds...
+    echo Press Ctrl+C to stop for real.
+    timeout /t 5 /nobreak >nul
+    goto runserver
+)
 
 echo.
 echo Server stopped.
