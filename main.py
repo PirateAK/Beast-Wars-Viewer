@@ -2,6 +2,7 @@ import asyncio
 import functools
 import io
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -168,15 +169,17 @@ def relax_cookie(value: str) -> str:
 
     Browsers reject __Secure-*/__Host-* cookies over plain HTTP even with the
     Secure flag removed — the name prefix itself requires HTTPS — and they
-    reject SameSite=None without Secure. Rename to the bare name (which
-    require_auth also accepts) and keep the flags HTTP-legal.
+    reject SameSite=None without Secure, and Partitioned without Secure (the
+    CHIPS spec requires Partitioned cookies to be Secure). Rename to the bare
+    name (which require_auth also accepts) and drop the HTTP-illegal flags.
     """
     name, eq, rest = value.partition("=")
     if eq and (name.startswith("__Secure-") or name.startswith("__Host-")):
         name = name.split("-", 1)[1]
     out = name + eq + rest
-    out = out.replace("; SameSite=None", "; SameSite=Lax").replace("; SAMESITE=None", "; SAMESITE=Lax")
-    return out.replace("; Secure", "").replace("; secure", "")
+    out = re.sub(r";\s*SameSite=None", "; SameSite=Lax", out, flags=re.IGNORECASE)
+    out = re.sub(r";\s*Partitioned", "", out, flags=re.IGNORECASE)
+    return re.sub(r";\s*Secure", "", out, flags=re.IGNORECASE)
 
 
 def create_app() -> FastAPI:
