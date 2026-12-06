@@ -1,7 +1,7 @@
 // Beast Wars Viewer service worker: caches the app shell only.
 // /api requests and cross-origin CDN assets always go to the network.
-const CACHE = 'bwv-shell-v15';
-const SHELL = ['./', './index.html', './app.js?v=pair-reel-v15', './style.css?v=pair-reel-v15', './manifest.json', './icon.svg'];
+const CACHE = 'bwv-shell-v16';
+const SHELL = ['./', './index.html', './app.js?v=pair-reel-v16', './style.css?v=pair-reel-v16', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

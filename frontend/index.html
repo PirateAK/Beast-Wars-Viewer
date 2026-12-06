@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0d10">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Beast Wars Viewer: browse, orbit and zoom 3D models and images from your archive.">
-  <meta name="app-build" content="pair-reel-v15">
+  <meta name="app-build" content="pair-reel-v16">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=pair-reel-v15">
+  <link rel="stylesheet" href="style.css?v=pair-reel-v16">
 
   <script type="importmap">
   {
@@ -41,9 +41,20 @@
       </div>
       <div class="topbar-end auth-only">
         <output class="count" id="asset-count" aria-label="Asset count">--</output>
-        <button type="button" class="btn btn-ghost btn-sm" id="sign-out-btn">Sign out</button>
+        <button type="button" class="btn btn-ghost btn-sm owner-only" id="guests-btn"
+                aria-haspopup="dialog" aria-controls="guests-dialog">Guests<span class="badge" id="guests-badge" hidden>0</span></button>
+        <button type="button" class="btn btn-ghost btn-sm owner-only" id="sign-out-btn">Sign out</button>
       </div>
     </header>
+
+    <section class="guest-bar guest-only" id="guest-bar" aria-label="Guest pass">
+      <div class="guest-bar-text">
+        <p class="kicker">Guest pass</p>
+        <p class="guest-bar-name" id="guest-bar-name"></p>
+        <p class="guest-bar-sub" id="guest-bar-expiry"></p>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" id="guest-sign-out-btn">Sign out</button>
+    </section>
 
     <section class="auth" id="auth-panel" aria-labelledby="auth-title">
       <div class="auth-card">
@@ -68,6 +79,26 @@
           </label>
           <p class="auth-error" id="auth-error" role="alert" hidden></p>
           <button type="submit" class="btn btn-primary" id="auth-submit">Sign in</button>
+        </form>
+
+        <div class="auth-divider" role="presentation"><span>or</span></div>
+
+        <form class="auth-form guest-form" id="guest-form" aria-labelledby="guest-title">
+          <div class="guest-head">
+            <p class="kicker">Guest access</p>
+            <h3 class="guest-title" id="guest-title">Enter a pass code</h3>
+          </div>
+          <label class="field">
+            <span>Access code</span>
+            <input type="text" id="guest-code" name="code" autocomplete="off" autocapitalize="characters"
+                   spellcheck="false" maxlength="64" required>
+          </label>
+          <label class="field">
+            <span>Your name</span>
+            <input type="text" id="guest-name" name="name" autocomplete="nickname" maxlength="60" required>
+          </label>
+          <p class="auth-error" id="guest-error" role="alert" hidden></p>
+          <button type="submit" class="btn guest-submit" id="guest-submit">Enter as guest</button>
         </form>
 
         <p class="auth-foot">Your archive is private to your account.</p>
@@ -99,8 +130,9 @@
           <div class="state" data-state="empty" hidden>
             <p class="kicker">Archive offline</p>
             <h2>No assets yet</h2>
-            <p>Add .glb models or .png, .jpg and .webp images to start the reel.</p>
-            <button type="button" class="btn btn-primary" id="empty-upload-btn">Upload</button>
+            <p class="owner-only">Add .glb models or .png, .jpg and .webp images to start the reel.</p>
+            <p class="guest-only">The owner has not shared any models with this pass yet.</p>
+            <button type="button" class="btn btn-primary owner-only" id="empty-upload-btn">Upload</button>
           </div>
 
           <div class="state" data-state="error" role="alert" hidden>
@@ -108,6 +140,24 @@
             <h2>Something went wrong</h2>
             <p id="error-text"></p>
             <button type="button" class="btn btn-ghost" id="retry-btn">Retry</button>
+          </div>
+
+          <div class="state" data-state="expired" hidden>
+            <p class="kicker kicker-error">Pass expired</p>
+            <h2>Access paused</h2>
+            <p>Ask the owner to renew your pass, or send a renewal request below.</p>
+            <form class="renewal-form" id="renewal-form" aria-label="Request renewal">
+              <label class="field">
+                <span>Your name</span>
+                <input type="text" id="renewal-name" name="name" autocomplete="nickname" maxlength="60" required>
+              </label>
+              <label class="field">
+                <span>Note for the owner</span>
+                <textarea id="renewal-note" name="note" rows="3" maxlength="500"></textarea>
+              </label>
+              <p class="form-status" id="renewal-status" role="status" hidden></p>
+              <button type="submit" class="btn btn-primary" id="renewal-submit">Request renewal</button>
+            </form>
           </div>
         </div>
 
@@ -130,7 +180,7 @@
       </section>
     </main>
 
-    <footer class="actions auth-only">
+    <footer class="actions auth-only owner-only">
       <button type="button" class="btn btn-primary" id="upload-btn">Upload</button>
       <button type="button" class="btn btn-danger" id="delete-btn" disabled>Delete</button>
     </footer>
@@ -152,6 +202,51 @@
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=pair-reel-v15"></script>
+  <dialog id="guests-dialog" class="manage" aria-labelledby="guests-title">
+    <div class="manage-body">
+      <header class="manage-head">
+        <div>
+          <p class="kicker">Owner console</p>
+          <h2 id="guests-title">Guest access</h2>
+        </div>
+        <button type="button" class="btn btn-ghost btn-sm" id="guests-close-btn">Close</button>
+      </header>
+
+      <section class="manage-section" aria-labelledby="issue-title">
+        <h3 id="issue-title">Issue code</h3>
+        <form class="issue-form" id="issue-form">
+          <label class="field">
+            <span>Valid for (days)</span>
+            <input type="number" id="issue-days" name="days" min="1" max="365" step="1" value="7" inputmode="numeric" required>
+          </label>
+          <button type="submit" class="btn btn-primary btn-sm" id="issue-btn">Create code</button>
+        </form>
+        <div class="issued" id="issued" hidden aria-live="polite">
+          <p class="kicker">One-time code · shown once</p>
+          <p class="issued-code" id="issued-code"></p>
+          <img class="issued-qr" id="issued-qr" alt="QR code for the guest access code" width="160" height="160">
+          <p class="issued-meta" id="issued-meta"></p>
+          <div class="row-actions">
+            <button type="button" class="btn btn-ghost btn-sm" id="issued-copy-btn">Copy code</button>
+            <button type="button" class="btn btn-ghost btn-sm" id="issued-dismiss-btn">Dismiss</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="manage-section" aria-labelledby="renew-title">
+        <h3 id="renew-title">Renewal requests <span class="badge" id="renew-count">0</span></h3>
+        <ul class="rows" id="renewals"></ul>
+        <p class="empty-note" id="renewals-empty">No pending requests.</p>
+      </section>
+
+      <section class="manage-section" aria-labelledby="guest-list-title">
+        <h3 id="guest-list-title">Codes &amp; guests</h3>
+        <ul class="rows" id="guest-list"></ul>
+        <p class="form-status" id="guests-status" role="status" hidden></p>
+      </section>
+    </div>
+  </dialog>
+
+  <script type="module" src="app.js?v=pair-reel-v16"></script>
 </body>
 </html>

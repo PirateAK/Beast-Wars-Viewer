@@ -42,6 +42,38 @@ const dom = {
   toast: $('#toast'),
   dialog: $('#confirm-dialog'),
   dialogName: $('#confirm-name'),
+  guestForm: $('#guest-form'),
+  guestCode: $('#guest-code'),
+  guestName: $('#guest-name'),
+  guestError: $('#guest-error'),
+  guestSubmit: $('#guest-submit'),
+  guestBar: $('#guest-bar'),
+  guestBarName: $('#guest-bar-name'),
+  guestBarExpiry: $('#guest-bar-expiry'),
+  guestSignOutBtn: $('#guest-sign-out-btn'),
+  renewalForm: $('#renewal-form'),
+  renewalName: $('#renewal-name'),
+  renewalNote: $('#renewal-note'),
+  renewalSubmit: $('#renewal-submit'),
+  renewalStatus: $('#renewal-status'),
+  guestsBtn: $('#guests-btn'),
+  guestsBadge: $('#guests-badge'),
+  guestsDialog: $('#guests-dialog'),
+  guestsCloseBtn: $('#guests-close-btn'),
+  issueForm: $('#issue-form'),
+  issueDays: $('#issue-days'),
+  issueBtn: $('#issue-btn'),
+  issued: $('#issued'),
+  issuedCode: $('#issued-code'),
+  issuedQr: $('#issued-qr'),
+  issuedMeta: $('#issued-meta'),
+  issuedCopyBtn: $('#issued-copy-btn'),
+  issuedDismissBtn: $('#issued-dismiss-btn'),
+  renewList: $('#renewals'),
+  renewEmpty: $('#renewals-empty'),
+  renewCount: $('#renew-count'),
+  guestList: $('#guest-list'),
+  guestsStatus: $('#guests-status'),
 };
 
 const state = {
@@ -55,6 +87,12 @@ const state = {
   authBusy: false,
   viewMode: 'model',
   assetReady: false, // only enable destructive actions after the selected view loads
+  role: null,        // 'owner' | 'guest' | null; UI routing only, the API decides access
+  guest: null,       // { name, expiresAt, expired } for guest sessions
+  guestBusy: false,
+  renewalBusy: false,
+  manageBusy: false, // owner: one guest-admin request at a time
+  guests: [],        // owner: codes, guests and renewal requests
 };
 
 class ApiError extends Error {
@@ -109,13 +147,15 @@ function deleteTarget() {
 
 /* ---------- API ---------- */
 
-async function api(path, { method = 'GET', body } = {}) {
+async function api(path, { method = 'GET', body, keepSession = false } = {}) {
+  const isForm = body instanceof FormData;
+  const json = body !== undefined && !isForm;
   let res;
   try {
     res = await fetch(`${API}${path}`, {
       method,
-      body,
-      headers: { Accept: 'application/json' },
+      body: json ? JSON.stringify(body) : body,
+      headers: { Accept: 'application/json', ...(json ? { 'Content-Type': 'application/json' } : {}) },
       credentials: 'same-origin',
     });
   } catch {
@@ -123,7 +163,8 @@ async function api(path, { method = 'GET', body } = {}) {
   }
 
   if (!res.ok) {
-    if (res.status === 401) {
+    // keepSession: sign-in probes and code entry expect 401 without tearing down the view.
+    if (res.status === 401 && !keepSession) {
       onSignedOut();
       throw new ApiError('Sign in required.', 401);
     }
@@ -880,21 +921,27 @@ async function currentUser() {
 }
 
 function enterApp() {
+  setRole('owner');
   setAuthView('signed-in');
   dom.authPassword.value = '';
   showAuthError('');
   loadAssets();
+  refreshGuests({ silent: true }); // badge only; the manager loads on open
 }
 
 function onSignedOut() {
   state.assets = [];
   state.selectedId = null;
   if (dom.dialog.open) dom.dialog.close();
+  if (dom.guestsDialog.open) dom.guestsDialog.close();
   clearViewer(); // also bumps state.token, dropping in-flight loads
   renderStrip();
   dom.count.textContent = '--';
   showOverlay('');
   setBusy(false);
+  state.guests = [];
+  state.guest = null;
+  setRole(null);
   setAuthView('signed-out');
 }
 
@@ -905,12 +952,14 @@ async function boot() {
     state.authClient = await loadAuthClient();
   } catch {
     dom.authSubmit.disabled = true;
-    showAuthError('Sign-in service is unreachable. Reload to try again.');
-    setAuthView('signed-out');
+    showAuthError('Sign-in service is unreachable. Guest codes still work.');
+  }
+  if (await currentUser()) {
+    enterApp();
     return;
   }
-  if (await currentUser()) enterApp();
-  else setAuthView('signed-out');
+  if (await restoreGuest()) return;
+  setAuthView('signed-out');
 }
 
 for (const tab of dom.authTabs) {
@@ -960,6 +1009,347 @@ dom.signOutBtn.addEventListener('click', async () => {
   showToast('Signed out.', 'success');
 });
 
+/* ---------- Guest access & owner guest manager ---------- */
+
+function setRole(role) {
+  state.role = role;
+  if (role) dom.app.dataset.role = role;
+  else delete dom.app.dataset.role;
+}
+
+// Readable expiry stamp, e.g. "12 JAN 2027, 14:30".
+function formatStamp(s) {
+  const d = new Date(s);
+  if (!s || Number.isNaN(d.getTime())) return '';
+  return d.toLocaleString(undefined, {
+    year: 'numeric', month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).toUpperCase();
+}
+
+function setTone(el, message, tone = '') {
+  el.textContent = message;
+  el.dataset.tone = tone;
+  el.hidden = !message;
+}
+
+function el(tag, className = '', text = '') {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
+}
+
+/* Guest entry (inside the signed-out auth card) */
+
+function showGuestError(message) {
+  setTone(dom.guestError, message, 'error');
+}
+
+function setGuestBusy(busy) {
+  state.guestBusy = busy;
+  dom.guestSubmit.disabled = busy;
+  dom.guestCode.disabled = busy;
+  dom.guestName.disabled = busy;
+}
+
+async function restoreGuest() {
+  try {
+    const me = await api('/guest/me', { keepSession: true });
+    enterGuest(me);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function enterGuest(me) {
+  setRole('guest');
+  state.guest = { name: me.name || '', expiresAt: me.expires_at, expired: !!me.expired };
+  setAuthView('signed-in');
+  dom.guestCode.value = '';
+  showGuestError('');
+  showAuthError('');
+  renderGuestBar();
+  if (state.guest.expired) {
+    showExpired();
+    return;
+  }
+  loadAssets();
+}
+
+function renderGuestBar() {
+  const g = state.guest;
+  if (!g) return;
+  const when = formatStamp(g.expiresAt);
+  dom.guestBar.dataset.expired = String(g.expired);
+  dom.guestBarName.textContent = g.name || 'Guest';
+  dom.guestBarExpiry.textContent = when
+    ? (g.expired ? `Pass ended ${when}` : `Valid until ${when}`)
+    : (g.expired ? 'Pass ended' : 'Active pass');
+}
+
+// Expired pass: no archive access, only the renewal request panel.
+function showExpired() {
+  state.assets = [];
+  state.selectedId = null;
+  state.retry = null;
+  clearViewer();
+  renderStrip();
+  dom.count.textContent = '--';
+  dom.renewalName.value = state.guest?.name || '';
+  dom.renewalNote.value = '';
+  setTone(dom.renewalStatus, '');
+  dom.renewalSubmit.disabled = false;
+  showOverlay('expired');
+}
+
+dom.guestForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (state.guestBusy) return;
+  const code = dom.guestCode.value.trim();
+  const name = dom.guestName.value.trim();
+  if (!code || !name) {
+    showGuestError('Enter the access code and your name.');
+    return;
+  }
+
+  setGuestBusy(true);
+  showGuestError('');
+  try {
+    await api('/guest/redeem', { method: 'POST', body: { code, name }, keepSession: true });
+    enterGuest(await api('/guest/me', { keepSession: true }));
+  } catch (err) {
+    showGuestError(err.message || 'That code was not accepted.');
+  } finally {
+    setGuestBusy(false);
+  }
+});
+
+dom.renewalForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (state.renewalBusy || !state.guest) return;
+  const name = dom.renewalName.value.trim();
+  const note = dom.renewalNote.value.trim();
+
+  state.renewalBusy = true;
+  dom.renewalSubmit.disabled = true;
+  setTone(dom.renewalStatus, 'Sending request…');
+  try {
+    await api('/guest/renewal', { method: 'POST', body: { name, note }, keepSession: true });
+    setTone(dom.renewalStatus, 'Request sent. The owner will review it.', 'success');
+  } catch (err) {
+    setTone(dom.renewalStatus, err.message || 'Request failed. Try again.', 'error');
+    dom.renewalSubmit.disabled = false;
+  } finally {
+    state.renewalBusy = false;
+  }
+});
+
+dom.guestSignOutBtn.addEventListener('click', async () => {
+  dom.guestSignOutBtn.disabled = true;
+  try {
+    await api('/guest/sign-out', { method: 'POST', keepSession: true });
+  } catch { /* clear the local view regardless */ }
+  dom.guestSignOutBtn.disabled = false;
+  onSignedOut();
+  setAuthMode('signin');
+  showToast('Signed out.', 'success');
+});
+
+/* Owner: guest manager dialog */
+
+function setGuestsStatus(message, tone = '') {
+  setTone(dom.guestsStatus, message, tone);
+}
+
+// Stable status from the API fields; the server remains the source of truth.
+function guestStatus(g) {
+  if (g.revoked_at) return { key: 'revoked', label: 'Revoked' };
+  if (g.expires_at && new Date(g.expires_at) <= new Date()) return { key: 'expired', label: 'Expired' };
+  if (!g.redeemed_at) return { key: 'unclaimed', label: 'Unclaimed' };
+  return { key: 'active', label: 'Active' };
+}
+
+function daysField(value = 7) {
+  const label = el('label', 'mini-field');
+  label.append(el('span', '', 'Days'));
+  const input = el('input');
+  Object.assign(input, { type: 'number', min: '1', max: '365', step: '1', value: String(value), inputMode: 'numeric', required: true });
+  label.append(input);
+  return { label, input };
+}
+
+function renewalRow(g) {
+  const name = g.guest_name || 'Guest';
+  const li = el('li', 'row');
+  const main = el('div', 'row-main');
+  main.append(el('span', 'row-name', name), el('span', 'row-sub', g.renewal_note || 'No note attached'));
+
+  const actions = el('div', 'row-actions');
+  const { label, input } = daysField(7);
+  const approve = el('button', 'btn btn-primary btn-sm', 'Approve');
+  const deny = el('button', 'btn btn-danger btn-sm', 'Deny');
+  approve.type = deny.type = 'button';
+  approve.setAttribute('aria-label', `Approve renewal for ${name}`);
+  deny.setAttribute('aria-label', `Deny renewal for ${name}`);
+  approve.addEventListener('click', () => decideRenewal(g, 'approve', input));
+  deny.addEventListener('click', () => decideRenewal(g, 'deny', input));
+  actions.append(label, approve, deny);
+
+  li.append(main, actions);
+  return li;
+}
+
+function guestRow(g) {
+  const status = guestStatus(g);
+  const name = g.guest_name || 'Unclaimed code';
+  const when = formatStamp(g.expires_at);
+  const li = el('li', 'row');
+  const main = el('div', 'row-main');
+  main.append(el('span', 'row-name', name), el('span', 'row-sub', when ? `Until ${when}` : 'No expiry'));
+
+  const actions = el('div', 'row-actions');
+  const chip = el('span', 'chip', status.label);
+  chip.dataset.status = status.key;
+  actions.append(chip);
+  if (!g.revoked_at) {
+    const revoke = el('button', 'btn btn-danger btn-sm', 'Revoke');
+    revoke.type = 'button';
+    revoke.setAttribute('aria-label', `Revoke ${name}`);
+    revoke.addEventListener('click', () => revokeGuest(g));
+    actions.append(revoke);
+  }
+
+  li.append(main, actions);
+  return li;
+}
+
+function renderGuests() {
+  const pending = state.guests.filter((g) => g.renewal_id != null);
+  dom.renewList.replaceChildren(...pending.map(renewalRow));
+  dom.renewEmpty.hidden = pending.length > 0;
+  dom.renewCount.textContent = String(pending.length);
+
+  dom.guestsBadge.textContent = String(pending.length);
+  dom.guestsBadge.hidden = pending.length === 0;
+  dom.guestsBtn.setAttribute(
+    'aria-label',
+    pending.length ? `Guests, ${pending.length} pending renewal${pending.length > 1 ? 's' : ''}` : 'Guests',
+  );
+
+  const rows = state.guests.length
+    ? state.guests.map(guestRow)
+    : [el('li', 'empty-note', 'No codes issued yet.')];
+  dom.guestList.replaceChildren(...rows);
+}
+
+async function refreshGuests({ silent = false } = {}) {
+  if (state.role !== 'owner') return;
+  try {
+    const list = await api('/owner/guests');
+    state.guests = Array.isArray(list) ? list : [];
+    renderGuests();
+    if (!silent) setGuestsStatus('');
+  } catch (err) {
+    if (err.status === 401) return;
+    if (!silent) setGuestsStatus(err.message, 'error');
+  }
+}
+
+function showIssued(created, days) {
+  dom.issuedCode.textContent = created.code;
+  dom.issuedMeta.textContent = `${days}-day pass · Expires ${formatStamp(created.expires_at) || 'see list'}`;
+  dom.issuedQr.hidden = false;
+  dom.issuedQr.src = `${API}/owner/guests/${encodeURIComponent(created.id)}/qr`;
+  dom.issuedCopyBtn.textContent = 'Copy code';
+  dom.issued.hidden = false;
+}
+
+// The one-time code is cleared from the DOM once dismissed or when the dialog closes.
+function hideIssued() {
+  dom.issued.hidden = true;
+  dom.issuedCode.textContent = '';
+  dom.issuedQr.removeAttribute('src');
+  dom.issuedQr.hidden = true;
+}
+
+async function decideRenewal(g, decision, input) {
+  if (state.manageBusy || !input.reportValidity()) return;
+  state.manageBusy = true;
+  setGuestsStatus(decision === 'approve' ? 'Approving…' : 'Denying…');
+  try {
+    await api(`/owner/renewals/${encodeURIComponent(g.renewal_id)}/${decision}`, {
+      method: 'POST',
+      body: { days: Number(input.value) },
+    });
+    showToast(decision === 'approve' ? 'Renewal approved.' : 'Renewal denied.', 'success');
+    await refreshGuests();
+  } catch (err) {
+    setGuestsStatus(err.message, 'error');
+  } finally {
+    state.manageBusy = false;
+  }
+}
+
+async function revokeGuest(g) {
+  const name = g.guest_name || 'this unclaimed code';
+  if (state.manageBusy || !window.confirm(`Revoke access for ${name}?`)) return;
+  state.manageBusy = true;
+  setGuestsStatus('Revoking…');
+  try {
+    await api(`/owner/guests/${encodeURIComponent(g.id)}/revoke`, { method: 'POST' });
+    showToast('Access revoked.', 'success');
+    await refreshGuests();
+  } catch (err) {
+    setGuestsStatus(err.message, 'error');
+  } finally {
+    state.manageBusy = false;
+  }
+}
+
+dom.guestsBtn.addEventListener('click', () => {
+  if (state.role !== 'owner' || dom.guestsDialog.open) return;
+  setGuestsStatus('Loading…');
+  dom.guestsDialog.showModal();
+  refreshGuests();
+});
+
+dom.guestsCloseBtn.addEventListener('click', () => dom.guestsDialog.close());
+dom.guestsDialog.addEventListener('close', hideIssued);
+
+dom.issueForm.addEventListener('submit', async (e) => {
+  e.preventDefault();
+  if (state.manageBusy || !dom.issueDays.reportValidity()) return;
+  const days = Number(dom.issueDays.value);
+  state.manageBusy = true;
+  dom.issueBtn.disabled = true;
+  setGuestsStatus('Creating code…');
+  try {
+    const created = await api('/owner/guests', { method: 'POST', body: { days } });
+    showIssued(created, days);
+    setGuestsStatus('');
+    await refreshGuests({ silent: true });
+  } catch (err) {
+    setGuestsStatus(err.message, 'error');
+  } finally {
+    state.manageBusy = false;
+    dom.issueBtn.disabled = false;
+  }
+});
+
+dom.issuedQr.addEventListener('error', () => { dom.issuedQr.hidden = true; });
+
+dom.issuedCopyBtn.addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(dom.issuedCode.textContent);
+    dom.issuedCopyBtn.textContent = 'Copied';
+  } catch {
+    showToast('Copy failed. Select the code and copy it by hand.', 'error');
+  }
+});
+
+dom.issuedDismissBtn.addEventListener('click', hideIssued);
+
 /* ---------- Model / paired PNG toggle ---------- */
 
 dom.modelViewBtn.addEventListener('click', () => setModelView('model'));
@@ -1003,6 +1393,7 @@ dom.dialog.addEventListener('close', () => {
 window.addEventListener('dragover', (e) => e.preventDefault());
 window.addEventListener('drop', (e) => {
   e.preventDefault();
+  if (state.role !== 'owner') return; // guests are read-only
   if (e.dataTransfer?.files?.length && !state.busy) handleFiles(e.dataTransfer.files);
 });
 

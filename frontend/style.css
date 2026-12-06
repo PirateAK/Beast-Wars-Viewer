@@ -811,6 +811,23 @@ dialog[open] { animation: rise 0.3s var(--ease-out) both; }
   box-shadow: inset 0 0 0 1px var(--amber);
 }
 
+.field textarea {
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 0;
+  resize: vertical;
+  background: var(--perf);
+  color: var(--text);
+  font: 400 15px/1.4 var(--mono);
+  box-shadow: inset 0 0 0 1px var(--line);
+  transition: box-shadow 0.2s;
+}
+
+.field textarea:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--amber);
+}
+
 .auth-error {
   margin: 0;
   padding: 10px 12px;
@@ -825,6 +842,287 @@ dialog[open] { animation: rise 0.3s var(--ease-out) both; }
   text-align: center;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ---------- Role visibility (UI only; the API enforces access) ---------- */
+
+.app[data-role="guest"] .owner-only { display: none !important; }
+.app:not([data-role="guest"]) .guest-only { display: none !important; }
+
+.badge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  background: var(--amber);
+  color: #15100a;
+  font: 700 11px/1 var(--mono);
+}
+
+.badge[hidden] { display: none !important; }
+
+/* ---------- Guest entry ---------- */
+
+.auth-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--muted);
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.guest-form { gap: 14px; }
+
+.guest-head { display: grid; gap: 6px; }
+
+.guest-title {
+  margin: 0;
+  font: 800 24px/1 var(--display);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+}
+
+.guest-submit {
+  height: 48px;
+  background: transparent;
+  color: var(--amber);
+  box-shadow: inset 0 0 0 1px var(--amber);
+  font-size: 15px;
+}
+
+.guest-submit:hover:not(:disabled) { background: rgba(255, 176, 0, 0.1); }
+
+/* ---------- Guest pass bar ---------- */
+
+.guest-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 0 0 14px;
+  padding: 12px 14px;
+  border-left: 3px solid var(--amber);
+  background: var(--steel-2);
+  clip-path: var(--cut-sm);
+}
+
+.guest-bar[data-expired="true"] { border-left-color: var(--ember); }
+
+.guest-bar-text { min-width: 0; display: grid; gap: 4px; }
+
+.guest-bar-name {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 800 22px/1 var(--display);
+  text-transform: uppercase;
+}
+
+.guest-bar-sub { margin: 0; color: var(--muted); font-size: 12px; }
+
+/* ---------- Expired renewal panel ---------- */
+
+.renewal-form {
+  display: grid;
+  gap: 12px;
+  width: 100%;
+  margin-top: 6px;
+  text-align: left;
+}
+
+.form-status {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+
+.form-status[data-tone="error"] { color: var(--ember); }
+.form-status[data-tone="success"] { color: #7ed957; }
+
+/* ---------- Owner guest manager ---------- */
+
+dialog.manage {
+  width: min(94vw, 600px);
+  max-height: min(88dvh, 840px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.manage-body {
+  display: grid;
+  gap: 24px;
+  padding: 24px 22px 26px;
+}
+
+.manage-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.manage-head h2 {
+  margin: 6px 0 0;
+  font: 900 34px/0.95 var(--display);
+  text-transform: uppercase;
+}
+
+.manage-section { display: grid; gap: 12px; }
+
+.manage-section h3 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font: 800 20px/1 var(--display);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.issue-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: end;
+}
+
+.issue-form .field input,
+.mini-field input {
+  height: 48px;
+}
+
+.issue-form .btn { height: 48px; }
+
+.issued {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  padding: 16px;
+  border-left: 3px solid var(--amber);
+  background: var(--perf);
+}
+
+.issued-code {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--amber);
+  font: 600 26px/1.1 var(--mono);
+  letter-spacing: 0.16em;
+  user-select: all;
+}
+
+.issued-qr {
+  width: 160px;
+  height: 160px;
+  padding: 8px;
+  background: #fff;   /* QR needs a light quiet zone to scan */
+}
+
+.issued-meta { margin: 0; color: var(--muted); font-size: 12px; }
+
+.rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  background: var(--perf);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.row-main {
+  flex: 1 1 180px;
+  min-width: 0;
+  display: grid;
+  gap: 4px;
+}
+
+.row-name {
+  overflow-wrap: anywhere;
+  font: 800 18px/1.1 var(--display);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.row-sub {
+  overflow-wrap: anywhere;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.mini-field {
+  display: grid;
+  gap: 6px;
+}
+
+.mini-field > span {
+  color: var(--muted);
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.25em;
+  text-transform: uppercase;
+}
+
+.mini-field input {
+  width: 84px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 0;
+  background: var(--steel);
+  color: var(--text);
+  font: 400 15px/1 var(--mono);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.mini-field input:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1px var(--amber);
+}
+
+.chip {
+  padding: 6px 8px;
+  color: var(--muted);
+  box-shadow: inset 0 0 0 1px currentColor;
+  font: 600 10px/1 var(--mono);
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+}
+
+.chip[data-status="active"] { color: #7ed957; }
+.chip[data-status="unclaimed"] { color: var(--amber); }
+.chip[data-status="revoked"] { color: var(--ember); }
+
+.empty-note {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
 }
 
 /* ---------- Motion ---------- */
@@ -842,6 +1140,13 @@ dialog[open] { animation: rise 0.3s var(--ease-out) both; }
 }
 
 /* ---------- Larger screens ---------- */
+
+@media (max-width: 520px) {
+  .topbar-end { gap: 6px; }
+  .topbar-end .btn-sm { padding: 0 10px; }
+  .issue-form { grid-template-columns: minmax(0, 1fr); }
+  .issue-form .btn { width: 100%; }
+}
 
 @media (min-width: 720px) {
   .brand h1 { font-size: 44px; }
