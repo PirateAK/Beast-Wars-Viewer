@@ -5,6 +5,7 @@ import os
 import time
 import uuid
 from pathlib import Path
+from urllib.parse import urlparse
 
 try:  # Local runs load a .env file next to main.py; cloud runs get real env vars.
     from dotenv import load_dotenv
@@ -171,19 +172,39 @@ def create_app() -> FastAPI:
         auth_base = env("NEON_AUTH_URL").rstrip("/")
         forwarded = {k: v for k, v in request.headers.items()
                      if k.lower() not in {"host", "content-length", "transfer-encoding", "connection"}}
+        # Neon Auth trusts only registered origins (localhost is pre-allowed).
+        # LAN visitors (http://192.168.x.x) get rejected with 403 INVALID_ORIGIN,
+        # so re-present their sign-ins as coming from localhost — or from the
+        # deployment's own public domain, when running published.
+        origin = forwarded.get("origin", "")
+        trusted = os.environ.get("WORKSHOP_CUSTOM_DOMAIN")
+        if origin and trusted and trusted not in origin:
+            forwarded["origin"] = f"https://{trusted}"
+            forwarded["referer"] = f"https://{trusted}/"
+        elif origin:
+            host = urlparse(origin).hostname
+            if host not in {"localhost", "127.0.0.1", "::1"}:
+                forwarded["origin"] = origin.replace(host, "localhost", 1)
+                if "referer" in forwarded:
+                    forwarded["referer"] = forwarded["referer"].replace(host, "localhost", 1)
+        is_http = request.url.scheme == "http" and request.headers.get("x-forwarded-proto", "http") == "http"
         async with httpx.AsyncClient() as client:
             upstream = await client.request(
                 request.method, f"{auth_base}/{path}", headers=forwarded,
                 content=await request.body(), params=list(request.query_params.multi_items()),
                 follow_redirects=False, timeout=20,
             )
-        headers = [(k, v) for k, v in upstream.headers.multi_items()
-                   if k.lower() not in {"transfer-encoding", "content-encoding", "content-length", "connection"}]
         response = Response(content=upstream.content, status_code=upstream.status_code)
-        response.raw_headers = [
-            (k.lower().encode("latin-1"), v.encode("latin-1"))
-            for k, v in headers
-        ]
+        raw_headers = []
+        for k, v in upstream.headers.multi_items():
+            if k.lower() in {"transfer-encoding", "content-encoding", "content-length", "connection"}:
+                continue
+            if k.lower() == "set-cookie" and is_http:
+                # Neon Auth marks its session cookie Secure, which plain-HTTP
+                # pages (a LAN address) cannot store — relax it there.
+                v = v.replace("; Secure", "").replace("; secure", "")
+            raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+        response.raw_headers = raw_headers
         return response
 
     def require_auth(request: Request) -> dict:

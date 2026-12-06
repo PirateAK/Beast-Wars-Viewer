@@ -801,8 +801,12 @@ async function deleteAsset(id) {
 
 /* ---------- Auth (Neon Auth via same-origin /api/neon-auth proxy) ---------- */
 
-const AUTH_SDK_URL = 'https://esm.sh/@neondatabase/neon-js@latest/auth';
-const AUTH_BASE = `${window.location.origin}/api/neon-auth`;
+// Vendored minimal client (plain fetch) — works on LAN addresses with no
+// internet access, where importing the SDK from a CDN would fail.
+async function loadAuthClient() {
+  const { createAuthClient } = await import('./auth-client.js');
+  return createAuthClient();
+}
 
 const AUTH_COPY = {
   signin: { kicker: 'Private archive', title: 'Sign in', submit: 'Sign in', autocomplete: 'current-password' },
@@ -837,11 +841,6 @@ function setAuthMode(mode) {
     tab.setAttribute('aria-selected', String(tab.dataset.mode === mode));
   }
   showAuthError('');
-}
-
-async function loadAuthClient() {
-  const { createAuthClient } = await import(AUTH_SDK_URL);
-  return createAuthClient(AUTH_BASE);
 }
 
 async function currentUser() {
