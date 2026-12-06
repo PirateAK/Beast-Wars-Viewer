@@ -8,6 +8,7 @@ dependencies = [
     "httpx>=0.29.0",
     "pillow>=13.0.0",
     "psycopg2-binary>=2.9.13",
+    "psycopg[binary]>=3.3.9",
     "python-dotenv>=1.2.4",
     "python-multipart>=0.0.34",
     "sqlalchemy>=2.1.10",

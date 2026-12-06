@@ -38,14 +38,31 @@ def env(name: str) -> str:
     return value
 
 
+def _driver_scheme() -> str:
+    """Prefer whichever Postgres driver actually imports on this machine.
+
+    psycopg2-binary ships no Windows wheels for Python 3.14+, so on newer
+    machines its import fails (DLL load error) and we fall back to psycopg 3.
+    """
+    try:
+        import psycopg2  # noqa: F401
+        return "postgresql+psycopg2://"
+    except ImportError:
+        pass
+    try:
+        import psycopg  # noqa: F401
+        return "postgresql+psycopg://"
+    except ImportError as exc:
+        raise RuntimeError("No Postgres driver: run `uv sync` to install one") from exc
+
+
 @functools.cache
 def get_engine():
-    database_url = env("DATABASE_URL")
-    if database_url.startswith("postgres://"):
-        database_url = "postgresql+psycopg2://" + database_url[len("postgres://"):]
-    elif database_url.startswith("postgresql://"):
-        database_url = "postgresql+psycopg2://" + database_url[len("postgresql://"):]
-    return create_engine(database_url, pool_pre_ping=True)
+    scheme = _driver_scheme()
+    raw = env("DATABASE_URL")
+    if "://" in raw:
+        raw = raw.split("://", 1)[1]
+    return create_engine(f"{scheme}{raw}", pool_pre_ping=True)
 
 
 @functools.cache
