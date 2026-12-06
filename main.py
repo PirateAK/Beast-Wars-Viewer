@@ -6,6 +6,12 @@ import time
 import uuid
 from pathlib import Path
 
+try:  # Local runs load a .env file next to main.py; cloud runs get real env vars.
+    from dotenv import load_dotenv
+    load_dotenv(Path(__file__).parent / ".env")
+except ImportError:
+    pass
+
 import boto3
 import httpx
 from botocore.config import Config
