@@ -54,6 +54,7 @@ const state = {
   authMode: 'signin', // 'signin' | 'signup'
   authBusy: false,
   viewMode: 'model',
+  assetReady: false, // only enable destructive actions after the selected view loads
 };
 
 class ApiError extends Error {
@@ -164,11 +165,15 @@ function showOverlay(name, message = '') {
   if (name === 'error') dom.errorText.textContent = message;
 }
 
+function updateDeleteAvailability() {
+  dom.deleteBtn.disabled = state.busy || !state.selectedId || !state.assetReady;
+}
+
 function setBusy(busy) {
   state.busy = busy;
   dom.uploadBtn.disabled = busy;
   dom.emptyUploadBtn.disabled = busy;
-  dom.deleteBtn.disabled = busy || !state.selectedId;
+  updateDeleteAvailability();
 }
 
 function setMeta(asset) {
@@ -284,8 +289,9 @@ function select(id, { force = false } = {}) {
 
   const changed = keyOf(asset.id) !== keyOf(state.selectedId);
   state.selectedId = asset.id;
+  if (changed || force) state.assetReady = false;
   markSelected();
-  dom.deleteBtn.disabled = state.busy;
+  updateDeleteAvailability();
 
   if (!changed && !force) return;
   showAsset(asset);
@@ -311,6 +317,8 @@ function showAsset(asset) {
 
 function clearViewer() {
   state.token++;
+  state.assetReady = false;
+  updateDeleteAvailability();
   stopGlbLoop();
   clearGlbModel();
   dom.pic.removeAttribute('src');
@@ -321,9 +329,10 @@ function clearViewer() {
 
 function showEmpty() {
   state.retry = null;
+  state.assetReady = false;
   state.selectedId = null;
   showOverlay('empty');
-  dom.deleteBtn.disabled = true;
+  updateDeleteAvailability();
 }
 
 /* ---------- Image viewer (pan / pinch / wheel / double-tap) ---------- */
@@ -493,6 +502,8 @@ const panZoom = (() => {
 })();
 
 function showImage(asset, token) {
+  state.assetReady = false;
+  updateDeleteAvailability();
   stopGlbLoop();
   clearGlbModel();
   dom.glbHost.hidden = true;
@@ -507,10 +518,14 @@ function showImage(asset, token) {
   loader.onload = () => {
     if (token !== state.token) return;
     dom.pic.src = url;
+    state.assetReady = true;
+    updateDeleteAvailability();
     showOverlay(null);
   };
   loader.onerror = () => {
     if (token !== state.token) return;
+    state.assetReady = false;
+    updateDeleteAvailability();
     showOverlay('error', 'This image could not be loaded.');
   };
   loader.src = url;
@@ -647,6 +662,8 @@ function stopGlbLoop() {
 }
 
 async function showGlb(asset, token) {
+  state.assetReady = false;
+  updateDeleteAvailability();
   stopGlbLoop();
   clearGlbModel();
   dom.imgHost.hidden = true;
@@ -672,10 +689,14 @@ async function showGlb(asset, token) {
     glb.model = gltf.scene;
     glb.scene.add(gltf.scene);
     frameModel(gltf.scene);
+    state.assetReady = true;
+    updateDeleteAvailability();
     showOverlay(null);
     startGlbLoop();
   } catch (err) {
     if (token !== state.token) return;
+    state.assetReady = false;
+    updateDeleteAvailability();
     const offline = !three;
     showOverlay(
       'error',
@@ -758,6 +779,7 @@ async function handleFiles(fileList) {
 }
 
 async function deleteAsset(id) {
+  if (!state.assetReady || state.busy || keyOf(id) !== keyOf(deleteTarget()?.id)) return;
   const idx = state.assets.findIndex((a) => keyOf(a.id) === keyOf(id));
   if (idx < 0) return;
 
@@ -944,6 +966,8 @@ function setModelView(mode) {
   state.viewMode = mode;
   setMeta(asset);
   const token = ++state.token;
+  state.assetReady = false;
+  updateDeleteAvailability();
   if (mode === 'image') showImage({ ...asset, content_url: asset.paired_image_content_url }, token);
   else showGlb(asset, token);
 }
@@ -956,6 +980,7 @@ dom.fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
 dom.retryBtn.addEventListener('click', () => state.retry?.());
 
 dom.deleteBtn.addEventListener('click', () => {
+  if (!state.assetReady || state.busy) return;
   const a = deleteTarget();
   if (!a) return;
   dom.dialogName.textContent = a.name;
@@ -963,6 +988,7 @@ dom.deleteBtn.addEventListener('click', () => {
 });
 
 dom.dialog.addEventListener('close', () => {
+  if (!state.assetReady || state.busy) return;
   const target = deleteTarget();
   if (dom.dialog.returnValue !== 'confirm' || !target) return;
   deleteAsset(target.id);
