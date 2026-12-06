@@ -163,6 +163,22 @@ def attach_pairs(rows):
     ]
 
 
+def relax_cookie(value: str) -> str:
+    """Make a Set-Cookie storable on plain-HTTP origins (LAN addresses).
+
+    Browsers reject __Secure-*/__Host-* cookies over plain HTTP even with the
+    Secure flag removed — the name prefix itself requires HTTPS — and they
+    reject SameSite=None without Secure. Rename to the bare name (which
+    require_auth also accepts) and keep the flags HTTP-legal.
+    """
+    name, eq, rest = value.partition("=")
+    if eq and (name.startswith("__Secure-") or name.startswith("__Host-")):
+        name = name.split("-", 1)[1]
+    out = name + eq + rest
+    out = out.replace("; SameSite=None", "; SameSite=Lax").replace("; SAMESITE=None", "; SAMESITE=Lax")
+    return out.replace("; Secure", "").replace("; secure", "")
+
+
 def create_app() -> FastAPI:
     app = FastAPI(title="Beast Wars Viewer")
     init_db()
@@ -188,6 +204,17 @@ def create_app() -> FastAPI:
                 if "referer" in forwarded:
                     forwarded["referer"] = forwarded["referer"].replace(host, "localhost", 1)
         is_http = request.url.scheme == "http" and request.headers.get("x-forwarded-proto", "http") == "http"
+        if is_http and "cookie" in forwarded:
+            # The browser stores the relaxed cookie name (see relax_cookie), but
+            # Neon Auth only reads the __Secure- name — rename on the way out.
+            pairs = [p.strip() for p in forwarded["cookie"].split(";") if p.strip()]
+            if not any(p.startswith("__Secure-neon-auth.session_token=") for p in pairs):
+                pairs = [
+                    "__Secure-neon-auth.session_token=" + p[len("neon-auth.session_token="):]
+                    if p.startswith("neon-auth.session_token=") else p
+                    for p in pairs
+                ]
+            forwarded["cookie"] = "; ".join(pairs)
         async with httpx.AsyncClient() as client:
             upstream = await client.request(
                 request.method, f"{auth_base}/{path}", headers=forwarded,
@@ -200,9 +227,9 @@ def create_app() -> FastAPI:
             if k.lower() in {"transfer-encoding", "content-encoding", "content-length", "connection"}:
                 continue
             if k.lower() == "set-cookie" and is_http:
-                # Neon Auth marks its session cookie Secure, which plain-HTTP
-                # pages (a LAN address) cannot store — relax it there.
-                v = v.replace("; Secure", "").replace("; secure", "")
+                # Neon Auth's __Secure- session cookie can't be stored on a
+                # plain-HTTP LAN page; relax its name and flags for HTTP.
+                v = relax_cookie(v)
             raw_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
         response.raw_headers = raw_headers
         return response
