@@ -73,7 +73,6 @@ const extOf = (name = '') => {
 };
 const isGlb = (a) => extOf(a.name) === '.glb' || a.mime_type === 'model/gltf-binary';
 const contentUrl = (a) => a.content_url || `${API}/assets/${encodeURIComponent(a.id)}/content`;
-const thumbUrl = (a) => a.thumbnail_url || `${API}/assets/${encodeURIComponent(a.id)}/thumbnail`;
 
 function formatBytes(n) {
   if (!Number.isFinite(n)) return '';
@@ -243,18 +242,24 @@ function renderStrip() {
     glyph.setAttribute('aria-hidden', 'true');
     glyph.textContent = glb ? 'GLB' : 'IMG';
 
-    const img = new Image();
-    img.loading = 'lazy';
-    img.decoding = 'async';
-    img.alt = '';
-    img.src = (glb && a.paired_image_thumbnail_url) || a.thumbnail_url || thumbUrl(a);
-    img.addEventListener('error', () => img.remove());
+    const thumbnailUrl = glb
+      ? a.paired_image_thumbnail_url
+      : a.thumbnail_url;
+    let img = null;
+    if (thumbnailUrl) {
+      img = new Image();
+      img.loading = 'lazy';
+      img.decoding = 'async';
+      img.alt = '';
+      img.src = thumbnailUrl;
+      img.addEventListener('error', () => img.remove(), { once: true });
+    }
 
     const label = document.createElement('span');
     label.className = 'frame-label';
     label.textContent = a.name;
 
-    btn.append(glyph, img, label);
+    btn.append(glyph, ...(img ? [img] : []), label);
     btn.addEventListener('click', () => select(a.id));
     li.append(btn);
     frag.append(li);
