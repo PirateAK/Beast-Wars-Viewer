@@ -47,6 +47,9 @@ const dom = {
   guestName: $('#guest-name'),
   guestError: $('#guest-error'),
   guestSubmit: $('#guest-submit'),
+  guestNote: $('#guest-note'),
+  guestRenewBtn: $('#guest-renew-btn'),
+  guestRenewStatus: $('#guest-renew-status'),
   guestBar: $('#guest-bar'),
   guestBarName: $('#guest-bar-name'),
   guestBarExpiry: $('#guest-bar-expiry'),
@@ -1158,6 +1161,31 @@ dom.guestForm.addEventListener('submit', async (e) => {
     showGuestError(err.message || 'That code was not accepted.');
   } finally {
     setGuestBusy(false);
+  }
+});
+
+dom.guestRenewBtn.addEventListener('click', async () => {
+  if (state.guestBusy) return;
+  const code = dom.guestCode.value.trim();
+  const name = dom.guestName.value.trim();
+  const note = dom.guestNote.value.trim();
+  if (!code || !name) {
+    setTone(dom.guestRenewStatus, 'Enter the access code and your name.', 'error');
+    return;
+  }
+  setGuestBusy(true);
+  dom.guestRenewBtn.disabled = true;
+  setTone(dom.guestRenewStatus, 'Sending request…');
+  try {
+    await api('/guest/renewal-by-code', { method: 'POST', body: { code, name, note }, keepSession: true });
+    setTone(dom.guestRenewStatus, 'Request sent. The owner will review it and send you a new code if approved.', 'success');
+    dom.guestCode.value = '';
+    dom.guestNote.value = '';
+  } catch (err) {
+    setTone(dom.guestRenewStatus, err.message || 'Request failed. Try again.', 'error');
+  } finally {
+    setGuestBusy(false);
+    dom.guestRenewBtn.disabled = false;
   }
 });
 

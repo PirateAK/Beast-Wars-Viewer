@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0d10">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Beast Wars Viewer: browse, orbit and zoom 3D models and images from your archive.">
-  <meta name="app-build" content="pair-reel-v17">
+  <meta name="app-build" content="pair-reel-v18">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=pair-reel-v17">
+  <link rel="stylesheet" href="style.css?v=pair-reel-v18">
 
   <script type="importmap">
   {
@@ -97,8 +97,14 @@
             <span>Your name</span>
             <input type="text" id="guest-name" name="name" autocomplete="nickname" maxlength="60" required>
           </label>
+          <label class="field">
+            <span>Note for renewal (optional)</span>
+            <textarea id="guest-note" name="note" rows="2" maxlength="500"></textarea>
+          </label>
           <p class="auth-error" id="guest-error" role="alert" hidden></p>
+          <p class="form-status" id="guest-renew-status" role="status" hidden></p>
           <button type="submit" class="btn guest-submit" id="guest-submit">Enter as guest</button>
+          <button type="button" class="btn btn-ghost" id="guest-renew-btn">Pass ended? Request renewal</button>
         </form>
 
         <p class="auth-foot">Your archive is private to your account.</p>
@@ -250,6 +256,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="app.js?v=pair-reel-v17"></script>
+  <script type="module" src="app.js?v=pair-reel-v18"></script>
 </body>
 </html>

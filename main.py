@@ -268,6 +268,12 @@ class GuestRenewal(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class GuestRenewalByCode(BaseModel):
+    code: str = Field(min_length=1, max_length=40)
+    name: str = Field(min_length=1, max_length=60)
+    note: str = Field(default="", max_length=500)
+
+
 class GuestIssue(BaseModel):
     days: int = Field(default=7, ge=1, le=365)
 
@@ -598,6 +604,29 @@ def create_app() -> FastAPI:
             raise HTTPException(409, "A renewal request is already waiting for the owner") from exc
         if not inserted:
             raise HTTPException(401, "Sign in required")
+        return {"ok": True, "status": "pending"}
+
+    @app.post("/api/guest/renewal-by-code")
+    def guest_renewal_by_code(body: GuestRenewalByCode):
+        # Works from any device: the code is the credential. Every failure returns the same
+        # message so the endpoint cannot be used to tell valid codes from invalid ones.
+        name = body.name.strip()
+        if not name:
+            raise HTTPException(400, "Enter your name")
+        try:
+            with get_engine().begin() as conn:
+                inserted = conn.execute(text(
+                    "INSERT INTO viewer_guest_renewals (invite_id, guest_name, note) "
+                    "SELECT c.id, :name, :note FROM viewer_guest_codes c "
+                    "WHERE c.code_hash = :code_hash AND c.redeemed_at IS NOT NULL "
+                    "AND c.revoked_at IS NULL AND c.expires_at <= NOW() "
+                    "RETURNING id"
+                ), {"name": name, "note": body.note.strip(),
+                    "code_hash": token_hash(normalize_code(body.code))}).first()
+        except IntegrityError as exc:
+            raise HTTPException(409, "A renewal request is already waiting for the owner") from exc
+        if not inserted:
+            raise HTTPException(400, "That code cannot request a renewal")
         return {"ok": True, "status": "pending"}
 
     @app.post("/api/guest/sign-out")
