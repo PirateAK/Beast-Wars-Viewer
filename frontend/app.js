@@ -664,12 +664,14 @@ let glb = null;     // { THREE, renderer, scene, camera, controls, model, runnin
 
 async function loadThree() {
   if (three) return three;
-  const [THREE, controlsMod, loaderMod] = await Promise.all([
+  const [THREE, controlsMod, loaderMod, decoderMod] = await Promise.all([
     import('three'),
     import('three/addons/controls/OrbitControls.js'),
     import('three/addons/loaders/GLTFLoader.js'),
+    // Meshopt decoder for compressed GLBs (EXT_meshopt_compression)
+    import('three/addons/libs/meshopt_decoder.module.js'),
   ]);
-  three = { THREE, OrbitControls: controlsMod.OrbitControls, GLTFLoader: loaderMod.GLTFLoader };
+  three = { THREE, OrbitControls: controlsMod.OrbitControls, GLTFLoader: loaderMod.GLTFLoader, MeshoptDecoder: decoderMod.MeshoptDecoder };
   return three;
 }
 
@@ -768,6 +770,7 @@ function makeStudioEnv(renderer, THREE) {
 function loadGltf(url, onProgress) {
   return new Promise((resolve, reject) => {
     const loader = new three.GLTFLoader();
+    if (three.MeshoptDecoder) loader.setMeshoptDecoder(three.MeshoptDecoder);
     loader.load(
       url,
       (gltf) => resolve(gltf),
