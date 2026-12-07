@@ -20,6 +20,8 @@ const dom = {
   count: $('#asset-count'),
   strip: $('#strip'),
   stripHint: $('#strip-hint'),
+  stripPrev: $('#strip-prev'),
+  stripNext: $('#strip-next'),
   glbHost: $('#glb-host'),
   imgHost: $('#img-host'),
   pic: $('#pic'),
@@ -317,7 +319,54 @@ function renderStrip() {
   const n = visible.length;
   dom.count.textContent = String(n).padStart(2, '0');
   dom.stripHint.textContent = n > 1 ? 'Swipe to browse' : '';
+  syncStripArrows();
 }
+
+/* Desktop arrows beside the filmstrip: select prev/next without touching
+   strip focus (focus-walking lazy-loads every tile it passes). */
+function stripSequence() {
+  return state.assets.filter((a) => !pairedOwnerOf(a));
+}
+
+function syncStripArrows() {
+  const items = stripSequence();
+  const n = items.length;
+  dom.stripPrev.hidden = dom.stripNext.hidden = n < 2;
+  if (n < 2) return;
+  const idx = items.findIndex((a) => keyOf(a.id) === keyOf(state.selectedId));
+  dom.stripPrev.disabled = idx <= 0;
+  dom.stripNext.disabled = idx === -1 || idx >= n - 1;
+}
+
+function stepSelection(delta) {
+  const items = stripSequence();
+  if (items.length < 2) return false;
+  const idx = items.findIndex((a) => keyOf(a.id) === keyOf(state.selectedId));
+  const next = idx === -1 ? (delta > 0 ? 0 : items.length - 1) : idx + delta;
+  if (next < 0 || next >= items.length) return false;
+  select(items[next].id);
+  return true;
+}
+
+dom.stripPrev.addEventListener('click', () => stepSelection(-1));
+dom.stripNext.addEventListener('click', () => stepSelection(1));
+
+/* Left/Right step the reel directly — no focus wandering, no native strip
+   scroll that lazy-loads tiles along the way. */
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+  if (e.altKey || e.ctrlKey || e.metaKey) return;
+  if (state.role == null) return;                        // signed-out view
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) return;
+  if (dom.dialog.open || dom.guestsDialog.open) return;  // dialogs own the keys
+  if (state.viewMode === 'image' && dom.imgHost === document.activeElement && dom.pic.src) {
+    // A zoomed image uses arrows to pan; at 1× it falls through to the reel.
+    const zoomed = dom.imgHost.dataset.zoomed === 'true';
+    if (zoomed) return;
+  }
+  if (stepSelection(e.key === 'ArrowLeft' ? -1 : 1)) e.preventDefault();
+});
 
 function markSelected() {
   for (const btn of dom.strip.querySelectorAll('.frame[data-id]')) {
@@ -325,6 +374,7 @@ function markSelected() {
     btn.setAttribute('aria-pressed', String(on));
     if (on) btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
   }
+  syncStripArrows();
 }
 
 /* ---------- Selection & view switching ---------- */
@@ -378,6 +428,7 @@ function clearViewer() {
   dom.imgHost.hidden = true;
   dom.glbHost.hidden = true;
   syncSpinControl();
+  syncStripArrows();
   setMeta(null);
 }
 
@@ -640,7 +691,8 @@ function ensureScene() {
   };
   new ResizeObserver(resize).observe(dom.glbHost);
 
-  glb = { THREE, renderer, scene, camera, controls, model: null, running: false, spin: true, lastFrame: 0 };
+  glb = { THREE, renderer, scene, camera, controls, model: null, running: false, spin: true, lastFrame: 0, dial: null };
+  window.__bwv_glb = glb; // dev/test handle: read-only peek at the 3D scene
   resize();
   return glb;
 }
@@ -676,6 +728,66 @@ function clearGlbModel() {
   glb.scene.remove(glb.model);
   disposeObject(glb.model);
   glb.model = null;
+  glb.dial = null;
+}
+
+/* Pedestal dial under the model: black base disc + radial tick marks, like a
+   display turntable. Parented to the model so it spins with the turntable and
+   stays grounded under manual orbit. Sized from the footprint's half-diagonal
+   so the model stays on the dial at every spin angle. */
+function buildPedestalDial(size) {
+  const { THREE } = glb;
+  const dial = new THREE.Group();
+  dial.name = 'pedestal-dial';
+
+  // Half-diagonal of the XZ footprint: the radius the corners sweep while spinning.
+  const R = 0.5 * Math.hypot(size.x, size.z) || 1;
+
+  const disc = new THREE.Mesh(
+    new THREE.CircleGeometry(R * 0.95, 72),
+    new THREE.MeshBasicMaterial({
+      color: 0x050505, transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false,
+    }),
+  );
+  disc.rotation.x = -Math.PI / 2;
+  disc.renderOrder = 1;
+  dial.add(disc);
+
+  // All ticks in one InstancedMesh: 72 ticks, three tiers.
+  // major every 90°, mid every 30°, minor every 5°.
+  const TICKS = 72;
+  const tickMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff, transparent: true, opacity: 0.9, depthWrite: false, toneMapped: false,
+  });
+  const ticks = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), tickMat, TICKS);
+  ticks.renderOrder = 2;
+
+  const qFlat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  const qYaw = new THREE.Quaternion();
+  const up = new THREE.Vector3(0, 1, 0);
+  const m = new THREE.Matrix4();
+  const pos = new THREE.Vector3();
+  const scale = new THREE.Vector3();
+
+  for (let i = 0; i < TICKS; i++) {
+    const a = (i / TICKS) * Math.PI * 2;
+    const major = i % 18 === 0;
+    const mid = i % 6 === 0;
+    const len = R * (major ? 0.1 : mid ? 0.06 : 0.035);
+    const w = R * (major ? 0.02 : mid ? 0.012 : 0.008);
+    const d = R * 0.98 + len / 2;                 // ticks radiate just outside the disc rim
+
+    // Lay the unit plane flat, then yaw it to angle a; its long axis points outward.
+    qYaw.setFromAxisAngle(up, -a).multiply(qFlat);
+    pos.set(Math.cos(a) * d, 0, Math.sin(a) * d);
+    scale.set(len, w, 1);
+    m.compose(pos, qYaw, scale);
+    ticks.setMatrixAt(i, m);
+  }
+  ticks.instanceMatrix.needsUpdate = true;
+  dial.add(ticks);
+
+  return dial;
 }
 
 function frameModel(object) {
@@ -686,10 +798,13 @@ function frameModel(object) {
   object.position.sub(center);
 
   const maxDim = Math.max(size.x, size.y, size.z) || 1;
+  // The pedestal dial sweeps the footprint's half-diagonal; frame wide enough for it.
+  const spanXZ = Math.hypot(size.x, size.z);
+  const fit = Math.max(maxDim, spanXZ * 0.95);
   const vFov = THREE.MathUtils.degToRad(camera.fov);
   const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
   const fov = Math.min(vFov, hFov);
-  const dist = (maxDim / 2) / Math.tan(fov / 2) * 1.35;
+  const dist = (fit / 2) / Math.tan(fov / 2) * 1.35;
 
   camera.near = maxDim / 100;
   camera.far = maxDim * 100;
@@ -699,6 +814,14 @@ function frameModel(object) {
   controls.minDistance = maxDim * 0.3;
   controls.maxDistance = maxDim * 8;
   controls.update();
+
+  // Ground the dial at the model's lowest point so it never clips the mesh.
+  if (glb) {
+    const dial = buildPedestalDial(size);
+    dial.position.y = box.min.y - object.position.y - maxDim * 0.002;
+    glb.dial = dial;
+    object.add(dial);                          // rides along with turntable + manual orbit
+  }
 }
 
 function startGlbLoop() {

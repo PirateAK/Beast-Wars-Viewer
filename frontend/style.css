@@ -416,6 +416,37 @@ button { font: inherit; color: inherit; }
 
 .reel { margin-top: 18px; }
 
+/* Arrow buttons flank the strip on pointer devices; phones swipe instead. */
+.strip-row { position: relative; }
+
+.strip-arrow {
+  position: absolute;
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 5;
+  width: 34px;
+  height: 56px;
+  padding: 0;
+  border: 1px solid var(--line);
+  color: var(--text);
+  background: rgba(11, 13, 16, 0.88);
+  cursor: pointer;
+  font: 700 22px/1 var(--mono);
+  clip-path: var(--cut-sm);
+  backdrop-filter: blur(8px);
+}
+
+.strip-arrow#strip-prev { left: 0; }
+.strip-arrow#strip-next { right: 0; }
+.strip-arrow:hover:not(:disabled) { color: var(--amber); border-color: var(--amber); }
+.strip-arrow:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.strip-arrow:disabled { opacity: 0.3; cursor: default; }
+.strip-arrow[hidden] { display: none !important; }
+
+@media (hover: none), (max-width: 520px) {
+  .strip-arrow { display: none; } /* touch devices swipe the strip directly */
+}
+
 .reel-head {
   display: flex;
   justify-content: space-between;
@@ -1149,6 +1180,7 @@ dialog.manage {
   .issue-form { grid-template-columns: minmax(0, 1fr); }
   .issue-form .btn { width: 100%; }
   .spin-toggle { bottom: 66px; right: 14px; }
+  .strip-arrow { display: none; }
 }
 
 @media (min-width: 720px) {
