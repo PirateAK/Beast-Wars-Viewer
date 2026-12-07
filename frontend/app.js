@@ -627,6 +627,7 @@ function showImage(asset, token) {
     state.assetReady = true;
     updateDeleteAvailability();
     showOverlay(null);
+    prefetchPair(asset);
   };
   loader.onerror = () => {
     if (token !== state.token) return;
@@ -894,6 +895,7 @@ async function showGlb(asset, token) {
     showOverlay(null);
     syncSpinControl();
     startGlbLoop();
+    prefetchPair(asset);
   } catch (err) {
     if (token !== state.token) return;
     state.assetReady = false;
@@ -906,6 +908,31 @@ async function showGlb(asset, token) {
         : err.message || 'The model could not be loaded.',
     );
   }
+}
+
+/* ---------- Prefetch ---------- */
+
+/* The library holds ~30 MB GLBs; the browser cache can only help on repeat
+   views, so after a model finishes loading, quietly warm the cache with its
+   paired PNG (what the PNG toggle needs). Owner signed URLs rotate daily, so
+   prefetched bytes stay valid and reusable. Neighbouring GLBs are NOT
+   prefetched — they are the very megabytes we're trying not to double-fetch. */
+const prefetchCache = new Set();
+
+function prefetchUrl(url) {
+  if (!url || prefetchCache.has(url)) return;
+  prefetchCache.add(url);
+  fetch(url, { priority: 'low' }).catch(() => prefetchCache.delete(url));
+}
+
+function prefetchPair(asset) {
+  if (!asset || state.role == null) return;
+  const token = state.token; // if the user moves on before the timer fires, skip
+  setTimeout(() => {
+    if (state.token !== token) return;
+    const pair = state.assets.find((a) => keyOf(a.id) === keyOf(asset.paired_image_id));
+    if (pair) prefetchUrl(pair.content_url);
+  }, 2500); // let the just-loaded model settle before pulling more megabytes
 }
 
 /* ---------- Data loading ---------- */

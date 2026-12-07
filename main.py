@@ -32,7 +32,7 @@ PREFIX = "DB44EBAD63"
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 MAX_PIXELS = 50_000_000
 THUMB_SIZE = 320
-CACHE_SECONDS = 3600
+CACHE_SECONDS = 86400  # owner signed URLs rotate daily; browser caches bite for the whole day
 INLINE_TYPES = {"model/gltf-binary", "image/png", "image/jpeg", "image/webp"}
 MIME_BY_EXT = {".glb": "model/gltf-binary", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp"}
 FRONTEND = Path(__file__).parent / "frontend"
@@ -202,6 +202,8 @@ def asset_redirect(key: str, guest: bool) -> RedirectResponse:
     return RedirectResponse(url, status_code=307, headers={
         "Cache-Control": f"private, max-age={left}", "X-Content-Type-Options": "nosniff",
     })
+# Owner note: the redirect's max-age and the signed URL's expiry both derive from
+# CACHE_SECONDS, so a cached redirect always resolves to a still-valid URL.
 
 
 def asset_row(asset_id: int, owner_id: str):
