@@ -272,7 +272,7 @@ button { font: inherit; color: inherit; }
 .view-toggle-btn.is-active { color: #15100a; background: var(--amber); }
 .view-toggle-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
-.spin-toggle { right: auto; left: 26px; }
+.spin-toggle { right: 26px; left: auto; bottom: 74px; } /* stacked above the 3D/PNG picker */
 .zoom-readout {
   position: absolute;
   top: 26px;
@@ -1148,6 +1148,7 @@ dialog.manage {
   .topbar-end .btn-sm { padding: 0 10px; }
   .issue-form { grid-template-columns: minmax(0, 1fr); }
   .issue-form .btn { width: 100%; }
+  .spin-toggle { bottom: 66px; right: 14px; }
 }
 
 @media (min-width: 720px) {
