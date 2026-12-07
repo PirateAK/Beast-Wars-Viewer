@@ -50,6 +50,8 @@ const dom = {
   guestNote: $('#guest-note'),
   guestRenewBtn: $('#guest-renew-btn'),
   guestRenewStatus: $('#guest-renew-status'),
+  spinWrap: $('#spin-wrap'),
+  spinBtn: $('#spin-btn'),
   guestBar: $('#guest-bar'),
   guestBarName: $('#guest-bar-name'),
   guestBarExpiry: $('#guest-bar-expiry'),
@@ -375,6 +377,7 @@ function clearViewer() {
   dom.pic.removeAttribute('src');
   dom.imgHost.hidden = true;
   dom.glbHost.hidden = true;
+  syncSpinControl();
   setMeta(null);
 }
 
@@ -558,6 +561,7 @@ function showImage(asset, token) {
   stopGlbLoop();
   clearGlbModel();
   dom.glbHost.hidden = true;
+  syncSpinControl();
   dom.imgHost.hidden = false;
   panZoom.reset();
   showOverlay('loading', 'Developing image…');
@@ -636,7 +640,7 @@ function ensureScene() {
   };
   new ResizeObserver(resize).observe(dom.glbHost);
 
-  glb = { THREE, renderer, scene, camera, controls, model: null, running: false };
+  glb = { THREE, renderer, scene, camera, controls, model: null, running: false, spin: true, lastFrame: 0 };
   resize();
   return glb;
 }
@@ -700,11 +704,32 @@ function frameModel(object) {
 function startGlbLoop() {
   if (!glb || glb.running) return;
   glb.running = true;
-  glb.renderer.setAnimationLoop(() => {
+  glb.lastFrame = performance.now();
+  glb.renderer.setAnimationLoop((now) => {
+    const dt = Math.min((now - glb.lastFrame) / 1000, 0.1); // clamp after tab switches
+    glb.lastFrame = now;
+    // Turntable: one full turn about every 24 seconds, independent of frame rate.
+    if (glb.spin && glb.model) glb.model.rotation.y += dt * (Math.PI * 2 / 24);
     glb.controls.update();
     glb.renderer.render(glb.scene, glb.camera);
   });
 }
+
+// The turntable button only makes sense when a 3D model is on screen.
+function syncSpinControl() {
+  const show = !!(glb && glb.model && !dom.glbHost.hidden);
+  dom.spinWrap.hidden = !show;
+}
+
+function setSpin(on) {
+  if (!glb) return;
+  glb.spin = on;
+  dom.spinBtn.classList.toggle('is-active', on);
+  dom.spinBtn.setAttribute('aria-pressed', String(on));
+  dom.spinBtn.textContent = on ? 'Turntable' : 'Turntable off';
+}
+
+dom.spinBtn.addEventListener('click', () => { if (glb) setSpin(!glb.spin); });
 
 function stopGlbLoop() {
   if (!glb || !glb.running) return;
@@ -719,6 +744,7 @@ async function showGlb(asset, token) {
   clearGlbModel();
   dom.imgHost.hidden = true;
   dom.glbHost.hidden = false;
+  syncSpinControl();
   showOverlay('loading', 'Spooling model…');
   state.retry = () => showAsset(asset);
 
@@ -743,6 +769,7 @@ async function showGlb(asset, token) {
     state.assetReady = true;
     updateDeleteAvailability();
     showOverlay(null);
+    syncSpinControl();
     startGlbLoop();
   } catch (err) {
     if (token !== state.token) return;

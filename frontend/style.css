@@ -271,6 +271,8 @@ button { font: inherit; color: inherit; }
 .view-toggle-btn:hover { color: var(--text); }
 .view-toggle-btn.is-active { color: #15100a; background: var(--amber); }
 .view-toggle-btn:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+
+.spin-toggle { right: auto; left: 26px; }
 .zoom-readout {
   position: absolute;
   top: 26px;
