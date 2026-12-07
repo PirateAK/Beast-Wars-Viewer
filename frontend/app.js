@@ -344,7 +344,7 @@ function stepSelection(delta) {
   const idx = items.findIndex((a) => keyOf(a.id) === keyOf(state.selectedId));
   const next = idx === -1 ? (delta > 0 ? 0 : items.length - 1) : idx + delta;
   if (next < 0 || next >= items.length) return false;
-  select(items[next].id);
+  select(items[next].id, { direct: false });
   return true;
 }
 
@@ -379,7 +379,10 @@ function markSelected() {
 
 /* ---------- Selection & view switching ---------- */
 
-function select(id, { force = false } = {}) {
+let scrubTimer = 0;   // pending deferred load while scrubbing the reel
+let lastStepAt = 0;   // kept for potential future heuristics; steps always defer
+
+function select(id, { force = false, direct = true } = {}) {
   let asset = state.assets.find((a) => keyOf(a.id) === keyOf(id));
   if (!asset) return;
 
@@ -397,7 +400,21 @@ function select(id, { force = false } = {}) {
   updateDeleteAvailability();
 
   if (!changed && !force) return;
-  showAsset(asset);
+  clearTimeout(scrubTimer);
+  setMeta(asset); // title tracks the moving highlight instantly; the model lags by design
+  if (direct) {
+    lastStepAt = 0;
+    showAsset(asset);
+  } else {
+    // Stepping (arrow keys / strip arrows): the highlight and title move
+    // instantly, but the model loads only after a short pause — holding the
+    // key scrubs through the reel without downloading every beast it passes.
+    lastStepAt = Date.now();
+    scrubTimer = setTimeout(() => {
+      scrubTimer = 0;
+      showAsset(asset);
+    }, 450);
+  }
 }
 
 function showAsset(asset) {
@@ -422,6 +439,8 @@ function clearViewer() {
   state.token++;
   state.assetReady = false;
   updateDeleteAvailability();
+  clearTimeout(scrubTimer);
+  scrubTimer = 0;
   stopGlbLoop();
   clearGlbModel();
   dom.pic.removeAttribute('src');
@@ -1050,7 +1069,7 @@ async function deleteAsset(id) {
   renderStrip();
 
   if (next) {
-    select(next.id, { force: true });
+    select(next.id, { force: true, direct: false }); // post-delete: may be mid-scrub
   } else {
     clearViewer();
     showEmpty();

@@ -449,7 +449,7 @@ def create_app() -> FastAPI:
         with get_engine().connect() as conn:
             rows = conn.execute(text(
                 "SELECT id, owner_id, name, file_key, thumb_key, mime_type, size_bytes, created_at "
-                "FROM viewer_assets WHERE owner_id = :owner_id ORDER BY id DESC"
+                "FROM viewer_assets WHERE owner_id = :owner_id ORDER BY LOWER(name), id"
             ), {"owner_id": owner_id}).mappings().all()
         return [public_asset(row) for row in attach_pairs(rows)]
 
