@@ -687,13 +687,33 @@ function ensureScene() {
   const scene = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(35, 1, 0.01, 1000);
 
-  scene.add(new THREE.HemisphereLight(0xfff1d6, 0x1b1f26, 1.6));
-  const key = new THREE.DirectionalLight(0xffffff, 2.2);
-  key.position.set(4, 8, 6);
-  scene.add(key);
-  const rim = new THREE.DirectionalLight(0xffb000, 1.6);
-  rim.position.set(-6, 3, -5);
-  scene.add(rim);
+  // Studio: a procedural environment map (what PBR materials reflect, plus a
+  // soft ambient base) and a fixed four-light rig. The turntable spins the
+  // model through these lights, so highlights sweep across the body like a
+  // display turntable. Light directions are fixed; placeRig() only moves
+  // them to model-appropriate distances and sizes the shadow frustum.
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  scene.environment = makeStudioEnv(renderer, THREE);
+
+  scene.add(new THREE.HemisphereLight(0xfff1d6, 0x1b1f26, 1.1));
+  const rig = new THREE.Group();
+  rig.name = 'studio-rig';
+  const mkLight = (color, intensity, dir, castShadow = false) => {
+    const light = new THREE.DirectionalLight(color, intensity);
+    light.userData.dir = new THREE.Vector3(...dir).normalize();
+    if (castShadow) {
+      light.castShadow = true;
+      light.shadow.mapSize.set(2048, 2048);
+      light.shadow.bias = -0.0002;
+    }
+    rig.add(light);
+  };
+  mkLight(0xffffff, 2.2, [4, 8, 6], true);  // key: white, front-right-top, casts the shadow
+  mkLight(0xbfd4ff, 0.8, [-5, 2.5, 5]);     // fill: cool blue, front-left, lifts the dark side
+  mkLight(0xffb000, 1.6, [-6, 3, -5]);      // rim: amber, back-left, edges the silhouette
+  mkLight(0xffffff, 1.1, [5, 4, -6]);       // kicker: white, back-right, second edge highlight
+  scene.add(rig);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -711,10 +731,38 @@ function ensureScene() {
   };
   new ResizeObserver(resize).observe(dom.glbHost);
 
-  glb = { THREE, renderer, scene, camera, controls, model: null, running: false, spin: true, lastFrame: 0, dial: null };
+  glb = { THREE, renderer, scene, camera, controls, model: null, running: false, spin: true, lastFrame: 0, dial: null, rig: null };
   window.__bwv_glb = glb; // dev/test handle: read-only peek at the 3D scene
   resize();
   return glb;
+}
+
+/* Procedural dark studio environment: a black room with a few soft glowing
+   panels the PBR materials can reflect. Cheaper and darker than
+   RoomEnvironment, and themed for this app (no washed-out white ceiling). */
+function makeStudioEnv(renderer, THREE) {
+  const { PMREMGenerator } = THREE;
+  const pmrem = new PMREMGenerator(renderer);
+  const env = new THREE.Scene();
+  const panel = (w, h, color, intensity, x, y, z, lx, ly, lz) => {
+    const mesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(w, h),
+      new THREE.MeshBasicMaterial({
+        color: new THREE.Color(color).multiplyScalar(intensity),
+        side: THREE.DoubleSide,
+      }),
+    );
+    mesh.position.set(x, y, z);
+    mesh.lookAt(lx, ly, lz);
+    env.add(mesh);
+  };
+  // big cool wash from one side, warm bounce from the other, faint overhead strip
+  panel(14, 8, 0xbfd4ff, 6, -12, 6, -4, 0, 0, 0);
+  panel(12, 7, 0xffb000, 3, 12, 4, 6, 0, 0, 0);
+  panel(16, 2, 0xffffff, 2.2, 0, 12, 0, 0, 0, 0);
+  const tex = pmrem.fromScene(env, 0.04).texture;
+  pmrem.dispose();
+  return tex;
 }
 
 function loadGltf(url, onProgress) {
@@ -834,6 +882,40 @@ function frameModel(object) {
   controls.minDistance = maxDim * 0.3;
   controls.maxDistance = maxDim * 8;
   controls.update();
+
+  // Aim the rig's lights at the model from their fixed directions, at a
+  // distance that scales with the fit distance. Directional shading only
+  // depends on direction, so colors stay identical; distances + shadow
+  // frustum make self-shadowing correct at any beast size.
+  if (glb) {
+    if (!glb.rig) glb.rig = glb.scene.getObjectByName('studio-rig');
+    const rig = glb.rig;
+    if (rig) {
+      // Snapshot first: configuring lights must not race rig mutation.
+      const lights = rig.children.filter((c) => c.isDirectionalLight);
+      for (const light of lights) {
+        light.position.copy(light.userData.dir).multiplyScalar(dist * 1.6);
+        // Target sits at the model's origin (0,0,0); it isn't in the scene
+        // graph, so update its world matrix manually (per three.js docs).
+        light.target.position.set(0, 0, 0);
+        light.target.updateMatrixWorld();
+        if (light.castShadow) {
+          const cam = light.shadow.camera;
+          const s = fit * 0.75;
+          cam.left = -s; cam.right = s; cam.top = s; cam.bottom = -s;
+          cam.near = dist * 0.4;
+          cam.far = dist * 3.2;
+          cam.updateProjectionMatrix();
+        }
+      }
+    }
+  }
+
+  // Every mesh casts and receives: legs shadow the belly, head shadows the
+  // neck — the shading story that makes the turntable read as lit.
+  object.traverse((node) => {
+    if (node.isMesh) { node.castShadow = true; node.receiveShadow = true; }
+  });
 
   // Ground the dial at the model's lowest point so it never clips the mesh.
   if (glb) {
