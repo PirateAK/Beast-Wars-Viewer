@@ -108,6 +108,7 @@ def init_db() -> None:
             )
         """))
         conn.execute(text("CREATE INDEX IF NOT EXISTS idx_viewer_assets_owner ON viewer_assets (owner_id, id)"))
+        conn.execute(text("ALTER TABLE viewer_assets ADD COLUMN IF NOT EXISTS content_sha256 TEXT"))
         conn.execute(text("""
             CREATE TABLE IF NOT EXISTS viewer_guest_codes (
                 id BIGSERIAL PRIMARY KEY,
