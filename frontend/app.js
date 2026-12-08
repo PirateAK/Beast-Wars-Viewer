@@ -103,6 +103,7 @@ const state = {
   renewalBusy: false,
   manageBusy: false, // owner: one guest-admin request at a time
   guests: [],        // owner: codes, guests and renewal requests
+  pendingDeleteId: null, // snapshot the exact row named in the confirmation dialog
 };
 
 class ApiError extends Error {
@@ -146,13 +147,17 @@ const pairedOwnerOf = (asset) => (asset && !isGlb(asset)
   ? state.assets.find((g) => isGlb(g) && g.paired_image_id != null && keyOf(g.paired_image_id) === keyOf(asset.id)) || null
   : null);
 
-// The asset a delete acts on: the paired PNG while it is on screen, otherwise the selection.
+// Delete the tile under the reel cursor. When the cursor matches the displayed GLB,
+// preserve the paired-image behavior while viewing that image.
 function deleteTarget() {
-  const a = currentAsset();
-  if (a && isGlb(a) && state.viewMode === 'image' && a.paired_image_id != null) {
-    return state.assets.find((x) => keyOf(x.id) === keyOf(a.paired_image_id)) || null;
+  const highlighted = state.assets.find((asset) => keyOf(asset.id) === keyOf(state.highlightedId));
+  const selected = currentAsset();
+  const asset = highlighted || selected;
+  if (asset && selected && keyOf(asset.id) === keyOf(selected.id)
+      && isGlb(asset) && state.viewMode === 'image' && asset.paired_image_id != null) {
+    return state.assets.find((item) => keyOf(item.id) === keyOf(asset.paired_image_id)) || null;
   }
-  return a;
+  return asset;
 }
 
 /* ---------- API ---------- */
@@ -1177,10 +1182,11 @@ async function handleFiles(fileList) {
 }
 
 async function deleteAsset(id) {
-  if (!state.assetReady || state.busy || keyOf(id) !== keyOf(deleteTarget()?.id)) return;
+  if (state.busy) return;
   const idx = state.assets.findIndex((a) => keyOf(a.id) === keyOf(id));
   if (idx < 0) return;
 
+  state.busy = true;
   setBusy(true);
   try {
     await api(`/assets/${encodeURIComponent(id)}`, { method: 'DELETE' });
@@ -1795,17 +1801,18 @@ dom.retryBtn.addEventListener('click', () => state.retry?.());
 
 dom.deleteBtn.addEventListener('click', () => {
   if (!state.assetReady || state.busy) return;
-  const a = deleteTarget();
-  if (!a) return;
-  dom.dialogName.textContent = a.name;
+  const asset = deleteTarget();
+  if (!asset) return;
+  state.pendingDeleteId = String(asset.id);
+  dom.dialogName.textContent = asset.name;
   dom.dialog.showModal();
 });
 
 dom.dialog.addEventListener('close', () => {
-  if (!state.assetReady || state.busy) return;
-  const target = deleteTarget();
-  if (dom.dialog.returnValue !== 'confirm' || !target) return;
-  deleteAsset(target.id);
+  const id = state.pendingDeleteId;
+  state.pendingDeleteId = null;
+  if (dom.dialog.returnValue !== 'confirm' || id == null) return;
+  deleteAsset(id);
 });
 
 // Desktop drag-and-drop onto the window.
