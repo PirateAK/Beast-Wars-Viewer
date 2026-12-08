@@ -39,6 +39,7 @@ const dom = {
   metaSub: $('#meta-sub'),
   metaKind: $('#meta-kind'),
   uploadBtn: $('#upload-btn'),
+  downloadBtn: $('#download-btn'),
   deleteBtn: $('#delete-btn'),
   fileInput: $('#file-input'),
   toast: $('#toast'),
@@ -221,7 +222,9 @@ function showOverlay(name, message = '') {
 }
 
 function updateDeleteAvailability() {
-  dom.deleteBtn.disabled = state.busy || !state.selectedId || !state.assetReady;
+  const enabled = !state.busy && !!state.selectedId && state.assetReady;
+  dom.deleteBtn.disabled = !enabled;
+  dom.downloadBtn.disabled = !enabled;
 }
 
 function setBusy(busy) {
@@ -1798,6 +1801,11 @@ dom.uploadBtn.addEventListener('click', () => dom.fileInput.click());
 dom.emptyUploadBtn.addEventListener('click', () => dom.fileInput.click());
 dom.fileInput.addEventListener('change', (e) => handleFiles(e.target.files));
 dom.retryBtn.addEventListener('click', () => state.retry?.());
+dom.downloadBtn.addEventListener('click', () => {
+  const asset = currentAsset();
+  if (!asset || state.busy || !state.assetReady) return;
+  window.location.assign(`${API}/assets/${encodeURIComponent(asset.id)}/download`);
+});
 
 dom.deleteBtn.addEventListener('click', () => {
   if (!state.assetReady || state.busy) return;

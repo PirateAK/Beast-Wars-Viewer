@@ -8,7 +8,7 @@ import secrets
 import time
 import uuid
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 try:  # Local runs load a .env file next to main.py; cloud runs get real env vars.
     from dotenv import load_dotenv
@@ -202,8 +202,20 @@ def asset_redirect(key: str, guest: bool) -> RedirectResponse:
     return RedirectResponse(url, status_code=307, headers={
         "Cache-Control": f"private, max-age={left}", "X-Content-Type-Options": "nosniff",
     })
-# Owner note: the redirect's max-age and the signed URL's expiry both derive from
-# CACHE_SECONDS, so a cached redirect always resolves to a still-valid URL.
+def download_redirect(key: str, filename: str) -> RedirectResponse:
+    """Owner-only download URL with a signed attachment filename."""
+    url = storage().generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": bucket(), "Key": key,
+            "ResponseContentDisposition": f"attachment; filename*=UTF-8''{quote(filename)}",
+            "ResponseContentType": "application/octet-stream",
+        },
+        ExpiresIn=300,
+    )
+    return RedirectResponse(url, status_code=307, headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+    })
 
 
 def asset_row(asset_id: int, owner_id: str):
@@ -526,6 +538,12 @@ def create_app() -> FastAPI:
         if not row["thumb_key"]:
             raise HTTPException(404, "Thumbnail not available")
         return asset_redirect(row["thumb_key"], is_guest)
+
+    @app.get("/api/assets/{asset_id}/download")
+    def download_asset(asset_id: int, request: Request):
+        user = require_owner(request)
+        row = asset_row(asset_id, user["id"])
+        return download_redirect(row["file_key"], row["name"])
 
     @app.delete("/api/assets/{asset_id}")
     def delete_asset(asset_id: int, request: Request):
