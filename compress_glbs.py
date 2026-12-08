@@ -54,8 +54,11 @@ def optimize_bytes(data: bytes) -> bytes | None:
         dst = os.path.join(td, "out.glb")
         with open(src, "wb") as f:
             f.write(data)
+        # Windows resolves npx to a .cmd shim; launching bare "npx" through
+        # subprocess misses that extension. POSIX uses the normal executable.
+        npx = "npx.cmd" if os.name == "nt" else "npx"
         proc = subprocess.run(
-            ["npx", "--yes", "@gltf-transform/cli", "optimize", src, dst,
+            [npx, "--yes", "@gltf-transform/cli", "optimize", src, dst,
              "--texture-compress", "webp", "--texture-size", "2048",
              "--simplify", "false"],
             capture_output=True, text=True, timeout=600,
