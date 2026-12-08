@@ -1,11 +1,12 @@
 """Batch-compress viewer GLBs in place.
 
-For every model/gltf-binary asset:
-  1. download the original from the bucket
-  2. skip if it doesn't actually shrink (safety floor: at least 20% saving)
-  3. copy original bytes to assets/originals/<key> (restore path)
-  4. upload optimized GLB over the same key, same ContentType/CacheControl
-  5. update viewer_assets.size_bytes
+For every *uncompressed* model/gltf-binary asset:
+  1. inspect its small JSON chunk and skip models already using Meshopt
+  2. download the remaining original from the bucket
+  3. skip if it doesn't actually shrink (safety floor: at least 20% saving)
+  4. copy original bytes to assets/originals/<key> (restore path)
+  5. upload optimized GLB over the same key, same ContentType/CacheControl
+  6. update viewer_assets.size_bytes
 
 Optimization: quantize + meshopt + 2048px WebP texture. No simplification:
 vertex count is preserved (user collects detailed models).
@@ -15,7 +16,9 @@ Usage:
   uv run python compress_glbs.py --dry-run # report sizes only, no writes
 """
 import io
+import json
 import os
+import struct
 import subprocess
 import sys
 import tempfile
@@ -45,6 +48,24 @@ s3 = boto3.client(
     config=Config(signature_version="s3v4", s3={"addressing_style": "path"}),
 )
 BUCKET = os.environ["DB44EBAD63_STORAGE_BUCKET"]
+MESHOPT_EXTENSION = "EXT_meshopt_compression"
+
+
+def already_meshopt_compressed(file_key: str) -> bool:
+    """Read only the GLB JSON chunk, not the full model, to detect Meshopt."""
+    # 12-byte GLB header, then 8-byte JSON chunk header. The model JSON is
+    # usually a few KB; request only 1 MB so already-compressed models are cheap.
+    probe = s3.get_object(Bucket=BUCKET, Key=file_key, Range="bytes=0-1048575")["Body"].read()
+    if len(probe) < 20 or probe[:4] != b"glTF":
+        return False
+    json_length, chunk_type = struct.unpack_from("<I4s", probe, 12)
+    if chunk_type != b"JSON" or len(probe) < 20 + json_length:
+        return False
+    try:
+        document = json.loads(probe[20:20 + json_length].decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    return MESHOPT_EXTENSION in document.get("extensionsUsed", [])
 
 
 def optimize_bytes(data: bytes) -> bytes | None:
@@ -79,9 +100,14 @@ def main(dry_run: bool) -> int:
         )).fetchall()
 
     total_before = total_after = 0
-    done = skipped = failed = 0
+    done = skipped = failed = already_compressed = 0
     for r in rows:
         print(f"[{r.id}] {r.name} ({r.size_bytes/1e6:.1f} MB)")
+        if already_meshopt_compressed(r.file_key):
+            print("    skip: already Meshopt-compressed")
+            already_compressed += 1
+            continue
+
         data = io.BytesIO()
         s3.download_fileobj(BUCKET, r.file_key, data)
         original = data.getvalue()
@@ -120,7 +146,8 @@ def main(dry_run: bool) -> int:
         done += 1
 
     print(f"\n{'DRY RUN ' if dry_run else ''}summary: "
-          f"{done} compressed, {skipped} skipped (too small), {failed} failed")
+          f"{done} compressed, {already_compressed} already Meshopt-compressed, "
+          f"{skipped} skipped (too small), {failed} failed")
     if total_before:
         print(f"library: {total_before/1e6:.1f} MB -> {total_after/1e6:.1f} MB "
               f"({100*(1-total_after/total_before):.0f}% saved)")
