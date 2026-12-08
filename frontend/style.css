@@ -522,15 +522,15 @@ button { font: inherit; color: inherit; }
   transition: box-shadow 0.25s var(--ease-out);
 }
 
-.frame[aria-pressed="true"] {
+.frame[aria-current="true"] {
   transform: translateY(-3px);
 }
 
-.frame[aria-pressed="true"]::after {
+.frame[aria-current="true"]::after {
   box-shadow: inset 0 0 0 2px var(--amber);
 }
 
-.frame:not([aria-pressed="true"]) { filter: saturate(0.6) brightness(0.8); }
+.frame:not([aria-current="true"]) { filter: saturate(0.6) brightness(0.8); }
 .frame:hover { filter: none; }
 
 .frame:focus-visible {

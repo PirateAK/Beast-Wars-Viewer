@@ -86,7 +86,8 @@ const dom = {
 
 const state = {
   assets: [],
-  selectedId: null,
+  selectedId: null,      // asset currently shown in the viewer
+  highlightedId: null,   // reel cursor; moving it must not load the asset
   busy: false,
   token: 0,      // invalidates in-flight async loads when the view changes
   retry: null,
@@ -272,7 +273,40 @@ function renderSkeleton() {
   dom.stripHint.textContent = '';
 }
 
+let deferStripThumbs = false;
+const stripThumbObserver = 'IntersectionObserver' in window
+  ? new IntersectionObserver((entries, observer) => {
+    for (const entry of entries) {
+      if (!entry.isIntersecting || deferStripThumbs) continue;
+      const img = entry.target;
+      img.src = img.dataset.src;
+      img.dataset.loaded = 'true';
+      observer.unobserve(img);
+    }
+  }, { root: dom.strip, rootMargin: '0px 120px' })
+  : null;
+
+function resumeStripThumbnails() {
+  deferStripThumbs = false;
+  if (!stripThumbObserver) {
+    for (const img of dom.strip.querySelectorAll('img[data-src]:not([data-loaded])')) {
+      img.src = img.dataset.src;
+      img.dataset.loaded = 'true';
+    }
+    return;
+  }
+  stripThumbObserver.disconnect();
+  for (const img of dom.strip.querySelectorAll('img[data-src]:not([data-loaded])')) {
+    stripThumbObserver.observe(img);
+  }
+}
+
+dom.strip.addEventListener('pointerdown', resumeStripThumbnails);
+dom.strip.addEventListener('wheel', resumeStripThumbnails, { passive: true });
+
 function renderStrip() {
+  deferStripThumbs = false;
+  stripThumbObserver?.disconnect();
   const frag = document.createDocumentFragment();
   const visible = state.assets.filter((a) => !pairedOwnerOf(a));
 
@@ -284,6 +318,7 @@ function renderStrip() {
     btn.className = 'frame';
     btn.style.setProperty('--i', i);
     btn.dataset.id = keyOf(a.id);
+    btn.setAttribute('aria-current', String(keyOf(a.id) === keyOf(state.highlightedId ?? state.selectedId)));
     btn.setAttribute('aria-pressed', String(keyOf(a.id) === keyOf(state.selectedId)));
     btn.setAttribute('aria-label', `${a.name}, ${glb ? '3D model' : 'image'}`);
 
@@ -301,8 +336,13 @@ function renderStrip() {
       img.loading = 'lazy';
       img.decoding = 'async';
       img.alt = '';
-      img.src = thumbnailUrl;
+      img.dataset.src = thumbnailUrl;
       img.addEventListener('error', () => img.remove(), { once: true });
+      if (stripThumbObserver && !deferStripThumbs) stripThumbObserver.observe(img);
+      else if (!stripThumbObserver && !deferStripThumbs) {
+        img.src = thumbnailUrl;
+        img.dataset.loaded = 'true';
+      }
     }
 
     const label = document.createElement('span');
@@ -310,7 +350,11 @@ function renderStrip() {
     label.textContent = a.name;
 
     btn.append(glyph, ...(img ? [img] : []), label);
-    btn.addEventListener('click', () => select(a.id));
+    btn.addEventListener('click', () => {
+      state.highlightedId = a.id;
+      resumeStripThumbnails();
+      select(a.id);
+    });
     li.append(btn);
     frag.append(li);
   });
@@ -318,12 +362,11 @@ function renderStrip() {
   dom.strip.replaceChildren(frag);
   const n = visible.length;
   dom.count.textContent = String(n).padStart(2, '0');
-  dom.stripHint.textContent = n > 1 ? 'Swipe to browse' : '';
+  dom.stripHint.textContent = n > 1 ? 'Navigate · click/tap tile to load' : '';
   syncStripArrows();
 }
 
-/* Desktop arrows beside the filmstrip: select prev/next without touching
-   strip focus (focus-walking lazy-loads every tile it passes). */
+/* Desktop arrows move the reel cursor without selecting or loading assets. */
 function stripSequence() {
   return state.assets.filter((a) => !pairedOwnerOf(a));
 }
@@ -333,26 +376,48 @@ function syncStripArrows() {
   const n = items.length;
   dom.stripPrev.hidden = dom.stripNext.hidden = n < 2;
   if (n < 2) return;
-  const idx = items.findIndex((a) => keyOf(a.id) === keyOf(state.selectedId));
+  const idx = items.findIndex((a) => keyOf(a.id) === keyOf(state.highlightedId ?? state.selectedId));
   dom.stripPrev.disabled = idx <= 0;
   dom.stripNext.disabled = idx === -1 || idx >= n - 1;
 }
 
-function stepSelection(delta) {
+function stepSelection(delta, { blurFocus = false } = {}) {
   const items = stripSequence();
   if (items.length < 2) return false;
-  const idx = items.findIndex((a) => keyOf(a.id) === keyOf(state.selectedId));
+  const idx = items.findIndex((a) => keyOf(a.id) === keyOf(state.highlightedId ?? state.selectedId));
   const next = idx === -1 ? (delta > 0 ? 0 : items.length - 1) : idx + delta;
   if (next < 0 || next >= items.length) return false;
-  select(items[next].id, { direct: false });
+  state.highlightedId = items[next].id;
+  deferStripThumbs = true;
+  if (blurFocus && document.activeElement?.matches('.frame[data-id], .strip-arrow')) {
+    document.activeElement.blur();
+  }
+  markSelected(); // move the reel cursor only; don't load until tile click/tap
   return true;
 }
 
-dom.stripPrev.addEventListener('click', () => stepSelection(-1));
-dom.stripNext.addEventListener('click', () => stepSelection(1));
+dom.stripPrev.addEventListener('click', () => stepSelection(-1, { blurFocus: true }));
+dom.stripNext.addEventListener('click', () => stepSelection(1, { blurFocus: true }));
 
-/* Left/Right step the reel directly — no focus wandering, no native strip
-   scroll that lazy-loads tiles along the way. */
+// Focusing a tile highlights it without loading it; activation is explicit.
+dom.strip.addEventListener('focusin', (e) => {
+  const tile = e.target.closest('.frame[data-id]');
+  if (!tile) return;
+  state.highlightedId = tile.dataset.id;
+  deferStripThumbs = true;
+  markSelected();
+});
+
+dom.strip.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const tile = e.target.closest('.frame[data-id]');
+  if (!tile) return;
+  e.preventDefault();
+  resumeStripThumbnails();
+  select(state.highlightedId ?? tile.dataset.id);
+});
+
+/* Left/Right move the reel cursor only; explicit tile activation loads the asset. */
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
   if (e.altKey || e.ctrlKey || e.metaKey) return;
@@ -365,24 +430,28 @@ document.addEventListener('keydown', (e) => {
     const zoomed = dom.imgHost.dataset.zoomed === 'true';
     if (zoomed) return;
   }
-  if (stepSelection(e.key === 'ArrowLeft' ? -1 : 1)) e.preventDefault();
+  const activeFrame = e.target.closest?.('.frame[data-id]');
+  if (stepSelection(e.key === 'ArrowLeft' ? -1 : 1, { blurFocus: !activeFrame })) {
+    e.preventDefault();
+    const cursor = dom.strip.querySelector(`.frame[data-id="${CSS.escape(keyOf(state.highlightedId))}"]`);
+    if (activeFrame && cursor) cursor.focus({ preventScroll: true });
+  }
 });
 
 function markSelected() {
+  const cursorId = keyOf(state.highlightedId ?? state.selectedId);
   for (const btn of dom.strip.querySelectorAll('.frame[data-id]')) {
-    const on = btn.dataset.id === keyOf(state.selectedId);
-    btn.setAttribute('aria-pressed', String(on));
-    if (on) btn.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    const current = btn.dataset.id === cursorId;
+    btn.setAttribute('aria-current', String(current));
+    btn.setAttribute('aria-pressed', String(btn.dataset.id === keyOf(state.selectedId)));
+    if (current) btn.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
   }
   syncStripArrows();
 }
 
 /* ---------- Selection & view switching ---------- */
 
-let scrubTimer = 0;   // pending deferred load while scrubbing the reel
-let lastStepAt = 0;   // kept for potential future heuristics; steps always defer
-
-function select(id, { force = false, direct = true } = {}) {
+function select(id, { force = false } = {}) {
   let asset = state.assets.find((a) => keyOf(a.id) === keyOf(id));
   if (!asset) return;
 
@@ -395,27 +464,16 @@ function select(id, { force = false, direct = true } = {}) {
 
   const changed = keyOf(asset.id) !== keyOf(state.selectedId);
   state.selectedId = asset.id;
+  state.highlightedId = asset.id;
   if (changed || force) state.assetReady = false;
   markSelected();
   updateDeleteAvailability();
 
   if (!changed && !force) return;
-  clearTimeout(scrubTimer);
-  setMeta(asset); // title tracks the moving highlight instantly; the model lags by design
-  if (direct) {
-    lastStepAt = 0;
-    showAsset(asset);
-  } else {
-    // Stepping (arrow keys / strip arrows): the highlight and title move
-    // instantly, but the model loads only after a short pause — holding the
-    // key scrubs through the reel without downloading every beast it passes.
-    lastStepAt = Date.now();
-    scrubTimer = setTimeout(() => {
-      scrubTimer = 0;
-      showAsset(asset);
-    }, 450);
-  }
+  setMeta(asset);
+  showAsset(asset);
 }
+
 
 function showAsset(asset) {
   const token = ++state.token;
@@ -439,8 +497,6 @@ function clearViewer() {
   state.token++;
   state.assetReady = false;
   updateDeleteAvailability();
-  clearTimeout(scrubTimer);
-  scrubTimer = 0;
   stopGlbLoop();
   clearGlbModel();
   dom.pic.removeAttribute('src');
@@ -455,6 +511,7 @@ function showEmpty() {
   state.retry = null;
   state.assetReady = false;
   state.selectedId = null;
+  state.highlightedId = null;
   showOverlay('empty');
   updateDeleteAvailability();
 }
@@ -1151,10 +1208,11 @@ async function deleteAsset(id) {
   const next = owner ?? state.assets[idx] ?? state.assets[idx - 1] ?? null;
   if (owner) state.viewMode = 'model';
   state.selectedId = null;
+  state.highlightedId = null;
   renderStrip();
 
   if (next) {
-    select(next.id, { force: true, direct: false }); // post-delete: may be mid-scrub
+    select(next.id, { force: true });
   } else {
     clearViewer();
     showEmpty();
@@ -1230,6 +1288,7 @@ function onSignedOut() {
   clearTimeout(state.guestExpiryTimer);
   state.assets = [];
   state.selectedId = null;
+  state.highlightedId = null;
   if (dom.dialog.open) dom.dialog.close();
   if (dom.guestsDialog.open) dom.guestsDialog.close();
   clearViewer(); // also bumps state.token, dropping in-flight loads
@@ -1407,6 +1466,7 @@ function renderGuestBar() {
 function showExpired() {
   state.assets = [];
   state.selectedId = null;
+  state.highlightedId = null;
   state.retry = null;
   clearViewer();
   renderStrip();
