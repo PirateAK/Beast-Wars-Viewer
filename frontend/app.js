@@ -430,12 +430,15 @@ dom.stripPrev.addEventListener('click', () => stepSelection(-1, { blurFocus: tru
 dom.stripNext.addEventListener('click', () => stepSelection(1, { blurFocus: true }));
 
 // Focusing a tile highlights it without loading it; activation is explicit.
+// No scrollIntoView here: focus fires during pointerdown, and re-centering the
+// strip mid-press moves the tile out from under the pointer, so the browser
+// retargets the click and the first tap never loads (highlight-only).
 dom.strip.addEventListener('focusin', (e) => {
   const tile = e.target.closest('.frame[data-id]');
   if (!tile) return;
   state.highlightedId = tile.dataset.id;
   deferStripThumbs = true;
-  markSelected();
+  markSelected({ scroll: false });
 });
 
 dom.strip.addEventListener('keydown', (e) => {
@@ -484,13 +487,16 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
-function markSelected() {
+function markSelected({ scroll = true } = {}) {
   const cursorId = keyOf(state.highlightedId ?? state.selectedId);
   for (const btn of dom.strip.querySelectorAll('.frame[data-id]')) {
     const current = btn.dataset.id === cursorId;
     btn.setAttribute('aria-current', String(current));
     btn.setAttribute('aria-pressed', String(btn.dataset.id === keyOf(state.selectedId)));
-    if (current) btn.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
+    // Scroll only when the click has already dispatched (arrow nav or select()):
+    // scrollIntoView during pointerdown shifts the strip under the cursor and the
+    // browser retargets the click to the strip container, eating the first click.
+    if (current && scroll) btn.scrollIntoView({ behavior: 'auto', inline: 'center', block: 'nearest' });
   }
   syncStripArrows();
 }
