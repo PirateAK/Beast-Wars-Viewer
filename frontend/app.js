@@ -83,6 +83,19 @@ const dom = {
   renewCount: $('#renew-count'),
   guestList: $('#guest-list'),
   guestsStatus: $('#guests-status'),
+  cardsBtn: $('#cards-mode-btn'),
+  cardsView: $('#cards-view'),
+  cardsList: $('#cards-list'),
+  cardsEmpty: $('#cards-empty'),
+  cardsTrack: $('#cards-track'),
+  cardsStage: $('.cards-stage'),
+  cardFrontImg: $('#card-front-img'),
+  cardBackImg: $('#card-back-img'),
+  cardBackEmpty: $('#card-back-empty'),
+  cardBackMissingName: $('#card-back-missing-name'),
+  cardFlipBtn: $('#card-flip-btn'),
+  cardsCaption: $('#cards-caption'),
+  cardsLoading: $('#cards-loading'),
 };
 
 const state = {
@@ -105,6 +118,10 @@ const state = {
   manageBusy: false, // owner: one guest-admin request at a time
   guests: [],        // owner: codes, guests and renewal requests
   pendingDeleteId: null, // snapshot the exact row named in the confirmation dialog
+  cardsOpen: false,  // Cards view active (viewer reel hidden)
+  cardCursor: null,  // asset id of the card front shown in Cards view
+  cardSide: 'front', // 'front' | 'back'
+  cardsToken: 0,     // invalidates in-flight card paints
 };
 
 class ApiError extends Error {
@@ -147,6 +164,11 @@ function currentAsset() {
 const pairedOwnerOf = (asset) => (asset && !isGlb(asset)
   ? state.assets.find((g) => isGlb(g) && g.paired_image_id != null && keyOf(g.paired_image_id) === keyOf(asset.id)) || null
   : null);
+
+// A stats back whose base art exists is reached by flipping in Cards view,
+// not as its own filmstrip tile. Ones without base art stay listed.
+const hiddenFromReel = (asset) => !!(asset && !isGlb(asset)
+  && asset.is_stats_card && asset.base_art_id != null);
 
 // Delete the tile under the reel cursor. When the cursor matches the displayed GLB,
 // preserve the paired-image behavior while viewing that image.
@@ -316,7 +338,7 @@ function renderStrip() {
   deferStripThumbs = false;
   stripThumbObserver?.disconnect();
   const frag = document.createDocumentFragment();
-  const visible = state.assets.filter((a) => !pairedOwnerOf(a));
+  const visible = state.assets.filter((a) => !pairedOwnerOf(a) && !hiddenFromReel(a));
 
   visible.forEach((a, i) => {
     const glb = isGlb(a);
@@ -376,7 +398,7 @@ function renderStrip() {
 
 /* Desktop arrows move the reel cursor without selecting or loading assets. */
 function stripSequence() {
-  return state.assets.filter((a) => !pairedOwnerOf(a));
+  return state.assets.filter((a) => !pairedOwnerOf(a) && !hiddenFromReel(a));
 }
 
 function syncStripArrows() {
@@ -433,6 +455,22 @@ document.addEventListener('keydown', (e) => {
   const tag = document.activeElement?.tagName;
   if (tag === 'INPUT' || tag === 'TEXTAREA' || document.activeElement?.isContentEditable) return;
   if (dom.dialog.open || dom.guestsDialog.open) return;  // dialogs own the keys
+  if (state.cardsOpen) {
+    // Cards view: Up/Down change beast, Left/Right flip (or step past edges).
+    if (e.key === 'ArrowUp') { e.preventDefault(); stepCard(-1); }
+    else if (e.key === 'ArrowDown') { e.preventDefault(); stepCard(1); }
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+      const asset = state.assets.find((a) => keyOf(a.id) === keyOf(state.cardCursor));
+      const canFlip = asset?.stats_card_id != null;
+      const atFront = state.cardSide === 'front';
+      if (e.key === 'ArrowLeft' && (!atFront)) { e.preventDefault(); setCardSide('front'); }
+      else if (e.key === 'ArrowLeft' && atFront) { e.preventDefault(); stepCard(-1); }
+      else if (e.key === 'ArrowRight' && atFront && canFlip) { e.preventDefault(); setCardSide('back'); }
+      else if (e.key === 'ArrowRight' && !atFront) { e.preventDefault(); stepCard(1); }
+      else if (e.key === 'ArrowRight' && atFront && !canFlip) { e.preventDefault(); stepCard(1); }
+    }
+    return;
+  }
   if (state.viewMode === 'image' && dom.imgHost === document.activeElement && dom.pic.src) {
     // A zoomed image uses arrows to pan; at 1× it falls through to the reel.
     const zoomed = dom.imgHost.dataset.zoomed === 'true';
@@ -1115,6 +1153,7 @@ async function loadAssets({ selectId = null } = {}) {
     const list = await api('/assets');
     state.assets = Array.isArray(list) ? list : [];
     renderStrip();
+    if (state.cardsOpen) renderCardsRail();
 
     if (!state.assets.length) {
       clearViewer();
@@ -1212,6 +1251,14 @@ async function deleteAsset(id) {
         paired_image_content_url: null, paired_image_thumbnail_url: null,
       });
     }
+    // A stats back whose base art was just deleted becomes an orphan entry.
+    if (g.stats_card_id != null && keyOf(g.stats_card_id) === keyOf(id)) {
+      g.stats_card_id = null; g.stats_card_name = null;
+      g.stats_card_content_url = null; g.stats_card_thumbnail_url = null;
+    }
+    if (g.base_art_id != null && keyOf(g.base_art_id) === keyOf(id)) {
+      g.base_art_id = null;
+    }
   }
   // Deleting a paired PNG keeps its model on screen (in model view).
   const next = owner ?? state.assets[idx] ?? state.assets[idx - 1] ?? null;
@@ -1219,6 +1266,22 @@ async function deleteAsset(id) {
   state.selectedId = null;
   state.highlightedId = null;
   renderStrip();
+  if (state.cardsOpen) {
+    // If the shown card was deleted, hop to a neighbouring card.
+    if (keyOf(state.cardCursor) === keyOf(id)) {
+      state.cardCursor = null;
+      const entries = cardEntries();
+      if (entries.length) openCard((entries[idx] ?? entries[entries.length - 1]).id);
+      else {
+        dom.cardsCaption.textContent = '';
+        dom.cardFrontImg.removeAttribute('src');
+        dom.cardBackImg.removeAttribute('src');
+        dom.cardBackEmpty.hidden = true;
+        dom.cardsLoading.hidden = true;
+      }
+    }
+    renderCardsRail();
+  }
 
   if (next) {
     select(next.id, { force: true });
@@ -1298,6 +1361,14 @@ function onSignedOut() {
   state.assets = [];
   state.selectedId = null;
   state.highlightedId = null;
+  state.cardsOpen = false;
+  state.cardCursor = null;
+  state.cardSide = 'front';
+  state.cardsToken++;
+  dom.app.dataset.view = 'reel';
+  dom.cardsView.hidden = true;
+  dom.cardsBtn.setAttribute('aria-pressed', 'false');
+  dom.cardsBtn.textContent = 'Cards';
   if (dom.dialog.open) dom.dialog.close();
   if (dom.guestsDialog.open) dom.guestsDialog.close();
   clearViewer(); // also bumps state.token, dropping in-flight loads
@@ -1476,6 +1547,14 @@ function showExpired() {
   state.assets = [];
   state.selectedId = null;
   state.highlightedId = null;
+  state.cardsOpen = false;
+  state.cardCursor = null;
+  state.cardSide = 'front';
+  state.cardsToken++;
+  dom.app.dataset.view = 'reel';
+  dom.cardsView.hidden = true;
+  dom.cardsBtn.setAttribute('aria-pressed', 'false');
+  dom.cardsBtn.textContent = 'Cards';
   state.retry = null;
   clearViewer();
   renderStrip();
@@ -1794,6 +1873,202 @@ function setModelView(mode) {
   if (mode === 'image') showImage({ ...asset, content_url: asset.paired_image_content_url }, token);
   else showGlb(asset, token);
 }
+
+/* ---------- Cards view (beast card gallery) ---------- */
+
+/* A card entry is a piece of card art: a base image, or a stats back whose
+   base art is missing. Stats backs that already have their base art are
+   reached by flipping, never as separate entries. GLBs are not cards. */
+function cardEntries() {
+  return state.assets
+    .filter((a) => !isGlb(a) && !(a.is_stats_card && a.base_art_id != null))
+    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }) || keyOf(a.id).localeCompare(keyOf(b.id)));
+}
+
+function displayName(asset) {
+  return (asset?.name || '').replace(/\.[^.]+$/, '').replace(/\s+(stats?|stat[\s_-]*card|card[\s_-]*back|back)$/i, '').trim() || asset?.name || '';
+}
+
+function renderCardsRail() {
+  const entries = cardEntries();
+  dom.cardsEmpty.hidden = entries.length > 0;
+  const frag = document.createDocumentFragment();
+  entries.forEach((asset) => {
+    const li = document.createElement('li');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'card-tile';
+    btn.dataset.id = keyOf(asset.id);
+    btn.setAttribute('aria-pressed', String(keyOf(asset.id) === keyOf(state.cardCursor)));
+
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.alt = '';
+    img.draggable = false;
+    if (asset.thumbnail_url) img.src = asset.thumbnail_url;
+    img.addEventListener('error', () => img.remove(), { once: true });
+
+    const label = document.createElement('span');
+    label.className = 'card-tile-label';
+    label.textContent = displayName(asset);
+
+    btn.append(img, label);
+    btn.addEventListener('click', () => openCard(asset.id));
+    li.append(btn);
+    frag.append(li);
+  });
+  dom.cardsList.replaceChildren(frag);
+}
+
+function paintCardCursor() {
+  for (const btn of dom.cardsList.querySelectorAll('.card-tile')) {
+    btn.setAttribute('aria-pressed', String(btn.dataset.id === keyOf(state.cardCursor)));
+    if (btn.dataset.id === keyOf(state.cardCursor)) btn.scrollIntoView({ block: 'nearest' });
+  }
+}
+
+function setCardSide(side) {
+  state.cardSide = side;
+  dom.cardsTrack.dataset.side = side;
+  dom.cardFlipBtn.textContent = side === 'front' ? 'Stats back' : 'Card art';
+  dom.cardFlipBtn.setAttribute('aria-pressed', String(side === 'back'));
+}
+
+async function openCard(id) {
+  const asset = state.assets.find((a) => keyOf(a.id) === keyOf(id));
+  if (!asset) return;
+  state.cardCursor = asset.id;
+  paintCardCursor();
+  setCardSide('front');
+
+  const token = ++state.cardsToken;
+  dom.cardsLoading.hidden = false;
+  const back = asset.stats_card_id != null
+    ? state.assets.find((a) => keyOf(a.id) === keyOf(asset.stats_card_id)) : null;
+
+  const frontUrl = asset.content_url;
+  await preloadImage(frontUrl);
+  if (token !== state.cardsToken || !state.cardsOpen) return;
+
+  dom.cardFrontImg.src = frontUrl;
+  dom.cardFrontImg.alt = `${displayName(asset)} card art`;
+
+  if (back) {
+    // Warm the back after the front is visible so the first swipe is instant.
+    preloadImage(back.content_url).then(() => {
+      if (token !== state.cardsToken) return;
+      dom.cardBackImg.src = back.content_url;
+      dom.cardBackImg.alt = `${displayName(back)} stats back`;
+    });
+    dom.cardBackImg.removeAttribute('src');
+    dom.cardBackEmpty.hidden = true;
+  } else {
+    dom.cardBackImg.removeAttribute('src');
+    dom.cardBackEmpty.hidden = false;
+    dom.cardBackMissingName.textContent = `${displayName(asset)} Stats.png`;
+  }
+
+  dom.cardsCaption.textContent = displayName(asset);
+  dom.cardsLoading.hidden = true;
+}
+
+function preloadImage(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = img.onerror = () => resolve();
+    img.src = url;
+  });
+}
+
+function stepCard(delta) {
+  const entries = cardEntries();
+  if (!entries.length) return;
+  const idx = entries.findIndex((a) => keyOf(a.id) === keyOf(state.cardCursor));
+  const next = idx === -1 ? (delta > 0 ? 0 : entries.length - 1) : idx + delta;
+  if (next < 0 || next >= entries.length) return;
+  openCard(entries[next].id);
+}
+
+function flipCard() {
+  const asset = state.assets.find((a) => keyOf(a.id) === keyOf(state.cardCursor));
+  if (!asset || asset.stats_card_id == null) return;
+  setCardSide(state.cardSide === 'front' ? 'back' : 'front');
+}
+
+function setCardsOpen(open) {
+  state.cardsOpen = open;
+  dom.app.dataset.view = open ? 'cards' : 'reel';
+  dom.cardsView.hidden = !open;
+  dom.cardsBtn.setAttribute('aria-pressed', String(open));
+  dom.cardsBtn.textContent = open ? 'Reel' : 'Cards';
+  if (open) {
+    renderCardsRail();
+    const entries = cardEntries();
+    if (!entries.length) {
+      dom.cardsCaption.textContent = '';
+      dom.cardFrontImg.removeAttribute('src');
+      dom.cardBackImg.removeAttribute('src');
+      dom.cardBackEmpty.hidden = true;
+      dom.cardsLoading.hidden = true;
+    } else {
+      const keep = entries.find((a) => keyOf(a.id) === keyOf(state.cardCursor));
+      openCard((keep || entries[0]).id);
+    }
+  } else {
+    state.cardsToken++; // drop in-flight card paints
+  }
+}
+
+dom.cardsBtn.addEventListener('click', () => setCardsOpen(!state.cardsOpen));
+dom.cardFlipBtn.addEventListener('click', flipCard);
+
+/* Swipe between front and back: drag the track, flip past the threshold. */
+(() => {
+  const track = dom.cardsTrack;
+  const stage = dom.cardsStage;
+  let startX = null;
+  let active = false;
+
+  const flipThreshold = () => Math.max(60, stage.clientWidth * 0.22);
+
+  track.addEventListener('pointerdown', (e) => {
+    if (e.button > 0 || !state.cardsOpen) return;
+    active = true;
+    startX = e.clientX;
+    track.classList.add('dragging');
+    track.setPointerCapture(e.pointerId);
+  });
+
+  track.addEventListener('pointermove', (e) => {
+    if (!active || startX == null) return;
+    const dx = e.clientX - startX;
+    const canFlip = state.assets.find((a) => keyOf(a.id) === keyOf(state.cardCursor))?.stats_card_id != null;
+    const clamped = canFlip ? Math.max(-flipThreshold() * 1.6, Math.min(flipThreshold() * 1.6, dx))
+                            : Math.max(-flipThreshold() * 0.3, Math.min(flipThreshold() * 0.3, dx));
+    track.style.setProperty('--drag', `${clamped}px`);
+  });
+
+  const endDrag = (e) => {
+    if (!active) return;
+    active = false;
+    const dx = e.clientX - (startX ?? e.clientX);
+    startX = null;
+    track.classList.remove('dragging');
+    track.style.removeProperty('--drag');
+    if (!state.cardsOpen) return;
+    const asset = state.assets.find((a) => keyOf(a.id) === keyOf(state.cardCursor));
+    if (dx <= -flipThreshold() && state.cardSide === 'front' && asset?.stats_card_id != null) setCardSide('back');
+    else if (dx >= flipThreshold() && state.cardSide === 'back') setCardSide('front');
+    else if (Math.abs(dx) > flipThreshold()) {
+      // Overswipe on an edge: move to the neighbouring beast.
+      stepCard(dx < 0 ? 1 : -1);
+    }
+  };
+
+  track.addEventListener('pointerup', endDrag);
+  track.addEventListener('pointercancel', endDrag);
+})();
 
 /* ---------- Wiring ---------- */
 

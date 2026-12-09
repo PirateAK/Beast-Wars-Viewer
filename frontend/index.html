@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b0d10">
   <meta name="color-scheme" content="dark">
   <meta name="description" content="Beast Wars Viewer: browse, orbit and zoom 3D models and images from your archive.">
-  <meta name="app-build" content="pair-reel-v29">
+  <meta name="app-build" content="cards-view-v30">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
@@ -18,7 +18,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Big+Shoulders+Display:wght@700;800;900&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="style.css?v=pair-reel-v29">
+  <link rel="stylesheet" href="style.css?v=cards-view-v30">
 
   <script type="importmap">
   {
@@ -41,6 +41,8 @@
       </div>
       <div class="topbar-end auth-only">
         <output class="count" id="asset-count" aria-label="Asset count">--</output>
+        <button type="button" class="btn btn-ghost btn-sm" id="cards-mode-btn"
+                aria-pressed="false" title="Browse beast cards">Cards</button>
         <button type="button" class="btn btn-ghost btn-sm owner-only" id="guests-btn"
                 aria-haspopup="dialog" aria-controls="guests-dialog">Guests<span class="badge" id="guests-badge" hidden>0</span></button>
         <button type="button" class="btn btn-ghost btn-sm owner-only" id="sign-out-btn">Sign out</button>
@@ -192,6 +194,38 @@
           <button type="button" class="strip-arrow" id="strip-next" aria-label="Next item" hidden>&#8250;</button>
         </div>
       </section>
+
+      <section class="cards-view" id="cards-view" aria-label="Beast cards" hidden>
+        <aside class="cards-rail" aria-label="Beast list">
+          <p class="cards-rail-title">Cards</p>
+          <ul class="cards-list" id="cards-list"></ul>
+          <p class="cards-empty" id="cards-empty" hidden>
+            No card art yet. Upload beast PNGs — a file named
+            &ldquo;Name Stats.png&rdquo; becomes that card's back.
+          </p>
+        </aside>
+        <div class="cards-stage">
+          <div class="cards-frame" aria-hidden="true"></div>
+          <div class="cards-track" id="cards-track">
+            <div class="cards-slide" id="card-front-slide">
+              <img id="card-front-img" alt="" draggable="false">
+            </div>
+            <div class="cards-slide" id="card-back-slide">
+              <img id="card-back-img" alt="" draggable="false">
+              <p class="cards-slide-empty" id="card-back-empty" hidden>
+                No stats back.<br><span>Upload &ldquo;<span id="card-back-missing-name"></span>&rdquo; to add one.</span>
+              </p>
+            </div>
+          </div>
+          <button type="button" class="view-toggle cards-flip" id="card-flip-btn"
+                  aria-pressed="false" title="Flip card (swipe or arrow keys)">Stats back</button>
+          <p class="cards-caption" id="cards-caption" aria-live="polite"></p>
+          <div class="cards-loading" id="cards-loading" hidden>
+            <div class="spinner" aria-hidden="true"></div>
+            <p>Developing card&hellip;</p>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="actions auth-only owner-only">
@@ -264,6 +298,6 @@
     </div>
   </dialog>
 
-  <script type="module" src="app.js?v=pair-reel-v29"></script>
+  <script type="module" src="app.js?v=cards-view-v30"></script>
 </body>
 </html>

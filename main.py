@@ -230,6 +230,7 @@ def asset_row(asset_id: int, owner_id: str):
 
 
 def public_asset(row) -> dict:
+    stats_card_id = row.get("stats_card_id")
     return {
         "id": row["id"], "name": row["name"], "mime_type": row["mime_type"],
         "size_bytes": row["size_bytes"], "created_at": row["created_at"].isoformat(),
@@ -239,20 +240,83 @@ def public_asset(row) -> dict:
         "paired_image_name": row.get("paired_image_name"),
         "paired_image_content_url": f"/api/assets/{row['paired_image_id']}/content" if row.get("paired_image_id") else None,
         "paired_image_thumbnail_url": f"/api/assets/{row['paired_image_id']}/thumbnail" if row.get("paired_image_id") else None,
+        "stats_card_id": stats_card_id,
+        "stats_card_name": row.get("stats_card_name"),
+        "stats_card_content_url": f"/api/assets/{stats_card_id}/content" if stats_card_id else None,
+        "stats_card_thumbnail_url": f"/api/assets/{stats_card_id}/thumbnail" if stats_card_id else None,
+        "is_stats_card": bool(row.get("is_stats_card")),
+        "base_art_id": row.get("base_art_id"),
     }
 
 
+# A stats card back is named "<base> Stats" (also accepted: "Stat Card",
+# "Stats Card", "Card Back", "Stat"/"Back") with a space/hyphen/underscore
+# before the suffix, so a beast genuinely named "Redback" is never split.
+# Inner word separators accept all three too ('orca-stat-card' works).
+_STATS_SUFFIX_RE = re.compile(
+    r"[\s\-_]+(?:stat[\s\-_]*card|stats[\s\-_]*card|card[\s\-_]*back|stats|stat|back)$")
+
+
+def stats_key(stem: str):
+    """Return the casefolded base stem if `stem` names a stats-card back.
+
+    'Killer Whale Stats' -> 'killer whale'; 'Killer Whale' -> None;
+    'Redback' -> None (no separator before the suffix).
+    """
+    folded = (stem or "").casefold().strip()
+    match = _STATS_SUFFIX_RE.search(folded)
+    if not match:
+        return None
+    base = folded[:match.start()].strip(" -_")
+    return base or None
+
+
 def attach_pairs(rows):
-    """Attach same-owner image counterparts to GLBs using case-insensitive basenames."""
-    by_basename = {}
+    """Attach same-owner counterparts by case-insensitive basenames.
+
+    - GLB rows get `paired_image_id`: an image whose stem equals the GLB stem.
+    - Image rows get `stats_card_id`: an image whose stem is this stem plus a
+      stats-card suffix ('Killer Whale Stats.png' pairs 'Killer Whale.png').
+    - Stats rows also get `is_stats_card` and `base_art_id` (the art image,
+      when it exists) so clients can build a card gallery and hide duplicate
+      filmstrip tiles without re-parsing filenames.
+    Pairing is derived here, never stored.
+    """
+    images_by_stem = {}
+    stats_by_base = {}
     for row in rows:
         if row["mime_type"].startswith("image/"):
-            basename = Path(row["name"]).stem.casefold()
-            by_basename.setdefault((str(row["owner_id"]), basename), row["id"])
-    return [
-        {**dict(row), "paired_image_id": (by_basename.get((str(row["owner_id"]), Path(row["name"]).stem.casefold())) if row["mime_type"] == "model/gltf-binary" else None), "paired_image_name": (next((candidate["name"] for candidate in rows if candidate["id"] == by_basename.get((str(row["owner_id"]), Path(row["name"]).stem.casefold()))), None) if row["mime_type"] == "model/gltf-binary" else None)}
-        for row in rows
-    ]
+            stem = Path(row["name"]).stem.casefold()
+            images_by_stem.setdefault((str(row["owner_id"]), stem), row["id"])
+            base = stats_key(Path(row["name"]).stem)
+            if base:
+                stats_by_base.setdefault((str(row["owner_id"]), base), row["id"])
+
+    enriched = []
+    for row in rows:
+        item = dict(row)
+        owner = str(row["owner_id"])
+        stem = Path(row["name"]).stem.casefold()
+        stats_base = stats_key(Path(row["name"]).stem) if row["mime_type"].startswith("image/") else None
+        if row["mime_type"] == "model/gltf-binary":
+            paired_id = images_by_stem.get((owner, stem))
+            item["paired_image_id"] = paired_id
+            item["paired_image_name"] = next(
+                (c["name"] for c in rows if c["id"] == paired_id), None)
+            item["stats_card_id"] = stats_by_base.get((owner, stem))
+            item["is_stats_card"] = False
+            item["base_art_id"] = None
+        else:
+            item["paired_image_id"] = None
+            item["paired_image_name"] = None
+            item["stats_card_id"] = stats_by_base.get((owner, stem))
+            item["is_stats_card"] = stats_base is not None
+            item["base_art_id"] = images_by_stem.get((owner, stats_base)) if stats_base else None
+        stats_id = item["stats_card_id"]
+        item["stats_card_name"] = next(
+            (c["name"] for c in rows if c["id"] == stats_id), None) if stats_id else None
+        enriched.append(item)
+    return enriched
 
 
 def relax_cookie(value: str) -> str:
