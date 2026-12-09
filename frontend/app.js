@@ -1947,6 +1947,7 @@ async function openCard(id) {
   state.cardCursor = asset.id;
   paintCardCursor();
   setCardSide('front');
+  dom.cardsCaption.textContent = displayName(asset);
 
   const token = ++state.cardsToken;
   dom.cardsLoading.hidden = false;
@@ -1975,7 +1976,6 @@ async function openCard(id) {
     dom.cardBackMissingName.textContent = `${displayName(asset)} Stats.png`;
   }
 
-  dom.cardsCaption.textContent = displayName(asset);
   dom.cardsLoading.hidden = true;
 }
 
