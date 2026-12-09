@@ -147,12 +147,23 @@ button { font: inherit; color: inherit; }
 
 .deck { display: flex; flex-direction: column; flex: 1; }
 
-/* Cards mode swaps the reel deck for the card gallery. */
+/* Cards mode swaps the reel deck for the card gallery. The deck (main) is the
+   PARENT of #cards-view — hiding it would hide the gallery too, so only the
+   reel sections inside it are hidden. */
 .app[data-view="cards"] .stage,
 .app[data-view="cards"] .reel,
 .app[data-view="cards"] .actions { display: none !important; }
-.app[data-view="cards"] .deck { display: none; }
 .app[data-view="cards"] #cards-view { display: flex; }
+/* Pin the app to the viewport so the rail scrolls internally instead of the
+   whole page growing (min-height alone lets the flex column run 4k px tall). */
+.app[data-view="cards"] {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+/* The deck's automatic minimum is its content height (the tall rail); without
+   min-height: 0 it refuses to shrink and the stage gets clipped, not scrolled. */
+.app[data-view="cards"] .deck { min-height: 0; }
 
 .stage {
   position: relative;
